@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 1,
+  "source": "https://ev.softm.net/data/manifest.json",
+  "release": "20261227T164048-95885f26b7",
+  "inventoryUpdatedAt": "2026-12-27T16:40:27Z",
+  "generatedAt": "2026-12-27T16:40:48Z",
+  "regions": 16,
+  "districts": 230,
+  "stations": 101735,
+  "chargers": 531743,
+  "bytes": 1395461,
+  "compressedBytes": 303344,
+  "sha256": "cde8b533902e56bbb32edb465f570a403ebc9282136059176160075cfab60f91",
+  "districtSha256": "ef277b755b0e56f74ef4b44f34d371b48af59dc17757aa28465c58686065e834",
+  "groups": [
+    {
+      "group": 1,
+      "stations": 5475,
+      "chargers": 16451
+    },
+    {
+      "group": 2,
+      "stations": 3691,
+      "chargers": 16635
+    },
+    {
+      "group": 3,
+      "stations": 4316,
+      "chargers": 15085
+    },
+    {
+      "group": 4,
+      "stations": 2925,
+      "chargers": 18236
+    },
+    {
+      "group": 5,
+      "stations": 2036,
+      "chargers": 14044
+    },
+    {
+      "group": 6,
+      "stations": 2879,
+      "chargers": 18016
+    },
+    {
+      "group": 7,
+      "stations": 2504,
+      "chargers": 14716
+    },
+    {
+      "group": 8,
+      "stations": 2600,
+      "chargers": 18043
+    },
+    {
+      "group": 9,
+      "stations": 2404,
+      "chargers": 15532
+    },
+    {
+      "group": 10,
+      "stations": 3019,
+      "chargers": 16484
+    },
+    {
+      "group": 11,
+      "stations": 2828,
+      "chargers": 15802
+    },
+    {
+      "group": 12,
+      "stations": 2870,
+      "chargers": 16720
+    },
+    {
+      "group": 13,
+      "stations": 2644,
+      "chargers": 17408
+    },
+    {
+      "group": 14,
+      "stations": 2368,
+      "chargers": 15670
+    },
+    {
+      "group": 15,
+      "stations": 2718,
+      "chargers": 15312
+    },
+    {
+      "group": 16,
+      "stations": 2673,
+      "chargers": 16002
+    },
+    {
+      "group": 17,
+      "stations": 5159,
+      "chargers": 18436
+    },
+    {
+      "group": 18,
+      "stations": 3655,
+      "chargers": 18042
+    },
+    {
+      "group": 19,
+      "stations": 3011,
+      "chargers": 16032
+    },
+    {
+      "group": 20,
+      "stations": 3003,
+      "chargers": 15063
+    },
+    {
+      "group": 21,
+      "stations": 2331,
+      "chargers": 15194
+    },
+    {
+      "group": 22,
+      "stations": 3008,
+      "chargers": 18955
+    },
+    {
+      "group": 23,
+      "stations": 3209,
+      "chargers": 18039
+    },
+    {
+      "group": 24,
+      "stations": 3073,
+      "chargers": 15317
+    },
+    {
+      "group": 25,
+      "stations": 4202,
+      "chargers": 18578
+    },
+    {
+      "group": 26,
+      "stations": 2570,
+      "chargers": 15766
+    },
+    {
+      "group": 27,
+      "stations": 2749,
+      "chargers": 17325
+    },
+    {
+      "group": 28,
+      "stations": 3066,
+      "chargers": 17313
+    },
+    {
+      "group": 29,
+      "stations": 2833,
+      "chargers": 16768
+    },
+    {
+      "group": 30,
+      "stations": 3502,
+      "chargers": 18118
+    },
+    {
+      "group": 31,
+      "stations": 4087,
+      "chargers": 16490
+    },
+    {
+      "group": 32,
+      "stations": 4327,
+      "chargers": 16151
+    }
+  ]
+}
