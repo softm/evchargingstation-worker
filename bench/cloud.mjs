@@ -128,7 +128,7 @@ async function execute(){
     ready=!!(await invoke('ready',start).catch(()=>({}))).ok;
   }
   assert(ready,'Worker unavailable');
-  let seq=0,clock=start,requests=0;
+  let seq=0,clock=start,requests=0,invalidReads=0;
   async function feed(count){
     const time=clock+60000;
     const stamp=new Date(time+32400000-1000).toISOString().slice(0,19).replace(/\D/g,'');
@@ -143,7 +143,7 @@ async function execute(){
   async function read(width){
     const ids=lookup.slice(0,width).flatMap(arr=>arr.slice(0,96/width));
     const r=await invoke('read-'+width+'-'+(++requests),clock,JSON.stringify(ids));
-    assert(r.stations?.length===96&&r.seq===seq,'Invalid read response');
+    if(r.stations?.length!==96||r.seq!==seq)invalidReads++;
   }
   await read(1);await read(8);
   for(const n of [128,128,512,1024,2048,4096,12800,12800]){
@@ -159,7 +159,7 @@ async function execute(){
   const complete=samples.length===requests&&samples.every(([,out,cpu])=>out==='ok'&&Number.isFinite(cpu));
   console.log('Expected requests',requests,'collector commits',seq,'observed',samples.length,'complete',complete);
   if(!complete)console.log('::warning::Check invocation logs, including RPCs, in the Cloudflare dashboard before activation');
-  if(seq!==8||samples.some(x=>x[2]>10))throw Error('CPU or completeness check did not pass');
+  if(seq!==8||invalidReads||samples.some(x=>x[2]>10))throw Error('CPU or completeness check did not pass');
 }
 async function clean(){
   tail?.kill();
