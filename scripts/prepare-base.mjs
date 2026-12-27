@@ -5,6 +5,7 @@ import {gunzipSync} from 'node:zlib';
 import assert from 'node:assert/strict';
 import {getSnapshot} from './inventory.mjs';
 import {assign} from './district-groups.mjs';
+import {compileSlots} from '../lib/station-slots.js';
 import {pack,seconds,openGroup} from '../lib/patch.js';
 
 const root=process.argv[2]??'.pages/data', out='.compiled';
@@ -36,8 +37,13 @@ for(const info of manifest.regions){
 }
 const index=Buffer.alloc(4+catalog.size*4);
 index.writeUInt32BE(catalog.size);
-[...catalog.keys()].sort().forEach((id,i)=>index.writeUInt32BE(catalog.get(id),4+4*i));
-const ids=Buffer.concat([index,Buffer.from(JSON.stringify({generation,patterns}))]);
+const sortedIds=[...catalog.keys()].sort();
+sortedIds.forEach((id,i)=>index.writeUInt32BE(catalog.get(id),4+4*i));
+const table=compileSlots(sortedIds);
+const slots=Buffer.alloc(4+table.byteLength);
+slots.writeUInt32BE(table.length);
+table.forEach((n,i)=>slots.writeUInt32BE(n,4+i*4));
+const ids=Buffer.concat([index,slots,Buffer.from(JSON.stringify({generation,patterns}))]);
 const sizes=[],sql=[await readFile('migrations/0001_status.sql','utf8')];
 // A Wrangler remote file import is atomic. Preserve the minute ledger on re-seed.
 sql.push("CREATE TABLE ev_pending(slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 32),payload TEXT NOT NULL);");
