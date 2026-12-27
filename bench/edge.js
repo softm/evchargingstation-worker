@@ -16,7 +16,7 @@ export default {
     const url=new URL(req.url),db=env.SANDBOX;
     const time=Number(url.searchParams.get('time'));
     try{
-      if(url.pathname.startsWith('/read')){
+      if(url.pathname.startsWith('/read-')){
         const ids=await req.json();
         const data=await batchReader(db,groups,()=>time,groups.generation)(ids);
         return Response.json(data);
