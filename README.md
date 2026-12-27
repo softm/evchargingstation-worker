@@ -20,7 +20,7 @@
 - 웹의 `services/status-api`와 서버 테스트를 [웹 기준 커밋 8f174f8](https://github.com/softm/evchargingstation/commit/8f174f86ae4dc7403a284944fc86b5f0c08c1c3c)에서 분리했다. Worker 진입점은 `index.js`, 요청 처리는 `worker.js`, 직접 조회와 검증은 `lib/`가 담당한다.
 - 이 저장소가 게시하는 `status-v1/00.json`부터 `ff.json` 파일은 충전소 검증과 정기 수집 상태 제공에 계속 사용한다. 파일 이름은 충전소 ID로 계산하며 지역 그룹과 별개다.
 - [상태 API](STATUS_API.md)의 기존 주소와 필드를 유지한다. 매핑이 있는 충전소의 성공 응답은 `stationGroup`도 제공한다. 신규 충전소가 아직 매핑에 없으면 이 필드를 생략한다. 매핑은 운영사, 시도, 충전소 등록 여부 검증을 대체하지 않는다.
-- 이 저장소에는 매분 Cron 및 D1 쓰기 작업이 설정되어 있지 않다. 전국 수집은 이 저장소의 GitHub Actions에서 담당한다.
+- 전국 수집은 기본적으로 GitHub Actions가 담당한다. [매분 수집과 D1 운영 절차](ROLLOUT.md)를 따를 때만 별도 Cron과 그룹 조회가 켜진다.
 
 ## 검증과 갱신
 
@@ -41,7 +41,7 @@ npm run check
 | `npm run groups:check -- --from /path/to/data` | 로컬 수집본과 매핑을 비교한다. |
 | `npm run build:registry` | 선택 사항인 서버 미리보기용 등록부를 생성한다. 웹 기본 빌드에는 필요 없다. |
 
-공개 수집본이 갱신되면 매핑 생성과 검증을 실행한다. `git diff --stat -- data`에서 크기와 건수 변화를 검토한 후 압축 파일과 메타데이터를 같은 커밋에 포함한다. 자동 재게시 작업은 없다. 배포된 Worker는 배포 시점의 매핑을 사용한다.
+공개 수집본이 갱신되면 매핑 생성과 검증을 실행한다. `git diff --stat -- data`에서 크기와 건수 변화를 검토한 후 압축 파일과 메타데이터를 같은 커밋에 포함한다. 전국 수집과 게시 과정에서 동일 릴리스의 매핑을 재생성하고 검증한다. 배포된 Worker는 배포 시점의 매핑을 사용한다.
 
 ## 매핑 계약
 

@@ -38,3 +38,4 @@ jobs:
           node scripts/replay-minute.mjs 1441
           node_modules/.bin/wrangler deploy --dry-run -c wrangler.collector.toml --outdir dist/collector
           node scripts/check-minute.mjs
+          node scripts/status-rollout.mjs dry

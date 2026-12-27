@@ -1,9 +1,6 @@
 name: Verify an isolated initial EV baseline
 on:
   workflow_dispatch:
-  push:
-    branches: [feat/ev-minute-status]
-    paths: ['.github/workflows/initialize-base.yml']
 permissions:
   contents: read
 concurrency:
@@ -11,11 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   initialize:
-    if: >-
-      github.repository == 'softm/evchargingstation-worker' &&
-      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'push' && github.actor == 'softm' &&
-      github.event.head_commit.message == 'ci: initialize isolated empty EV baseline and verify all 32 groups'))
+    if: github.repository == 'softm/evchargingstation-worker' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:

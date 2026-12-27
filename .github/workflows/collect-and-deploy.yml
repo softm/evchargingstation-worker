@@ -59,6 +59,7 @@ jobs:
           else
             if [ "$MODE" = import ]; then echo '::error::Legacy imports are closed'; exit 1; fi
             python -m scripts.seed_budget
+            python -m scripts.collection_receipt
             MODE="$(MODE="$MODE" python -m scripts.collection_owner)"
             if [ "$MODE" = idle ]; then
               echo "mode=idle" >> "$GITHUB_OUTPUT"
@@ -111,6 +112,15 @@ jobs:
             .cache/evchargingstation
             public/data
           key: ev-data-v2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Record scheduled collection candidate
+        if: github.event_name == 'schedule' && steps.collect.outcome == 'success'
+        run: RECORD=true python -m scripts.collection_receipt
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'schedule' && steps.collect.outcome == 'success'
+        with:
+          name: ev-receipt-${{ github.run_attempt }}
+          path: .cache/ev-candidate.json
+          retention-days: 3
       - name: Build and verify regions, search index and 256 registries
         if: steps.mode.outputs.mode != 'idle'
         run: node scripts/build-pages.mjs
@@ -167,3 +177,37 @@ jobs:
           path: .cache/pages-artifact
       - run: mkdir -p .pages && tar -xf .cache/pages-artifact/artifact.tar -C .pages
       - run: node scripts/verify-pages.mjs
+
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'schedule' && (needs.build.outputs.mode == 'auto' || needs.build.outputs.mode == 'full')
+        with:
+          name: ev-receipt-${{ github.run_attempt }}
+          path: .cache
+      - uses: actions/cache/restore@v4
+        if: github.event_name == 'schedule'
+        with:
+          key: ev-receipts-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ev-receipts-v1-
+          path: .cache/ev-receipts.json
+      - name: Confirm the ledger only after verifying published files
+        if: github.event_name == 'schedule'
+        run: |
+          node --input-type=module <<'NODE'
+          import {readFileSync,existsSync,writeFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          const read=file=>JSON.parse(readFileSync(file,'utf8'));
+          const file='.cache/ev-receipts.json';
+          const rows=existsSync(file)?read(file):[];
+          const row=read('.cache/ev-candidate.json');
+          assert.equal(row.run,process.env.GITHUB_RUN_ID);
+          assert.equal(row.coverage,read('.pages/data/manifest.json').statusCoverageAt);
+          assert(row.originCalls>0);
+          row.published=true;
+          console.log(JSON.stringify(row));
+          writeFileSync(file,JSON.stringify([...rows.filter(x=>x.run!==row.run),row].slice(-3)));
+          NODE
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'schedule'
+        with:
+          key: ev-receipts-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .cache/ev-receipts.json

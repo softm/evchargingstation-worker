@@ -13,9 +13,9 @@ export const cli=(args,options={})=>execFileSync('node_modules/.bin/wrangler',ar
 export async function connect(){
   const token=process.env.CLOUDFLARE_API_TOKEN;
   assert(token,'Missing Cloudflare token');
-  const api=async (path,kind,body)=>{
+  const api=async (path,kind,body,method)=>{
     const r=await fetch('https://api.cloudflare.com/client/v4/accounts'+path,{
-      method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      method:method||(body?'POST':'GET'),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
       body:body&&JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(30000)});
     const j=await r.json().catch(()=>null);
     if(!r.ok||!j?.success)throw Error(kind+' HTTP '+r.status+' code '+Number(j?.errors?.[0]?.code||0));
@@ -40,7 +40,8 @@ export async function connect(){
   const scripts=await api(prefix+'/workers/scripts','List scripts');
   assert(scripts.some(x=>x.id===statusName),'Missing status Worker');
   return {query,uuid:db.uuid,collector:scripts.some(x=>x.id===collectorName),
-    schedules:async()=>api(prefix+'/workers/scripts/'+collectorName+'/schedules','Collector schedules')};
+    schedules:async()=>api(prefix+'/workers/scripts/'+collectorName+'/schedules','Collector schedules'),
+    stop:async()=>api(prefix+'/workers/scripts/'+collectorName+'/schedules','Disable EV cron',[],'PUT')};
 }
 export async function seed(remote,initial){
   const file='.compiled/base.sql';

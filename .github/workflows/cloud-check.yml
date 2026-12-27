@@ -1,13 +1,10 @@
 name: Check EV Cloudflare bindings (read only)
 on:
   workflow_dispatch:
-  push:
-    branches: [feat/ev-minute-status]
-    paths: ['.github/workflows/cloud-check.yml']
 permissions: {}
 jobs:
   inspect:
-    if: github.repository == 'softm/evchargingstation-worker' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/ev-minute-status')
+    if: github.repository == 'softm/evchargingstation-worker' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

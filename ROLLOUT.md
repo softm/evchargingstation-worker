@@ -1,0 +1,53 @@
+# 충전한눈 변경분 수집과 복구
+
+## 기본 동작
+
+기존 Actions가 전국 자료와 상태를 수집한다. 이 PR을 병합해도 Cron과 그룹 조회는 꺼져 있다. 전국 배포 때 16개 지역, 256개 등록부와 32개 그룹을 검증하고 해당 릴리스의 그룹 표를 7일간 Actions 아티팩트로 보존한다. 신규 시군구는 수동 배정한다. 미등록 충전기나 동일 변경 시각의 상태 충돌은 최신으로 발표하지 않는다.
+
+`GET /api/status/batch?ids=ID1,ID2`는 1~96개 충전소, 최대 8개 그룹을 읽는다. 응답에는 generation, seq, statusCoverageAt, stations가 들어간다. 충전기별 observedAt은 변경분이 비었을 때 그대로 둔다. DB 캐시는 동일 Worker 인스턴스에서만 공유한다. 묶음 API 장애 시 기존 단건 조회와 공개 자료를 유지한다. 공개 화면은 최신 확인이 600초를 넘은 충전기를 추천하지 않는다.
+
+## 검증과 최초 준비
+
+```sh
+npm ci --ignore-scripts --no-fund --no-audit
+python -m unittest discover -s tests
+node scripts/import-pages.mjs --current
+node scripts/build-pages.mjs
+npm run groups:build -- --from .pages/data
+npm run groups:check -- --from .pages/data
+npm run check
+node scripts/prepare-base.mjs .pages/data
+node scripts/replay-minute.mjs 1441
+node_modules/.bin/wrangler deploy --dry-run -c wrangler.collector.toml --outdir dist/collector
+node scripts/check-minute.mjs
+node scripts/status-rollout.mjs dry
+```
+
+시간 압축 시험은 전국 기준본과 합성 변경분을 사용한다. 24시간 실측 비교를 대체할 수 없다. 검증 후 로컬에서 다시 빌드할 때는 같은 릴리스의 매핑 3개를 함께 사용한다. 일반 작업 디렉터리가 아닌 별도 체크아웃을 권장한다.
+
+- Cloudflare에 전용 DB `evchargingstation-status-db`를 만들고 `migrations/0001_status.sql`을 적용한다. 토큰은 Actions Secret `CLOUDFLARE_API_TOKEN`, 공공데이터 키는 `DATA_GO_KR_SERVICE_KEY`에만 둔다. 여러 계정이면 `CLOUDFLARE_ACCOUNT_ID` 변수를 지정한다.
+- `cloud-check.yml`은 읽기 전용이다. `initialize-base.yml`은 빈 DB에 최초 BASE만 넣고 모든 바이트를 재검증한다. 기존 행이나 수집 Worker가 있으면 중단한다. 이 단계는 API 공개, Cron 등록, 실시간 표시에 영향을 주지 않는다.
+- D1에는 그룹별 BASE 32행, 변경분 DELTA 64행과 1,440분의 원장을 둔다. 원장은 KST 날짜 단위로 호출을 먼저 차감한다. 하루 4,320건의 결과 쓰기에 분당 선점 1회, 페이지당 호출 예약 1회 및 인덱스 갱신이 추가된다. 무료 한도 판단에는 실측값을 쓴다.
+
+## 수동 전환
+
+`status-rollout.yml`은 main에서만 실행한다. dry가 기본값이다. 운영자의 실측 자료는 Actions 변수에 반영하고 근거가 없으면 비워 둔다.
+
+| 조건 | 확인 방법 |
+| --- | --- |
+| 이전 수집 진행 | 정기 수집 3회에서 호출 증가와 공개 파일 대조에 성공해야 한다. 수동 수집이나 재게시는 증거에서 제외한다. |
+| 공공데이터포털 | 현재 키의 상태·기본정보 일 승인량을 각각 EV_STATUS_APPROVED_DAILY, EV_INFO_APPROVED_DAILY에 입력한다. EV_STATUS_DAY_BUDGET에 Cron만의 몫, EV_DIRECT_RESERVE에 직접 조회 여유분을 설정한다. Actions 일 한도 MAX_API_CALLS_PER_DAY를 별도 확보한다. |
+| 운영 비용 | EV_ACCOUNT_READS_DAILY, EV_ACCOUNT_WRITES_DAILY는 다른 서비스까지 포함한 계정 일일 합계다. EV_CLOUD_PEAK_CPU_MS는 실제 Worker의 대량 변경과 조회에서 측정한 최댓값이다. 각각 500만 미만, 10만 미만, 10ms 이하여야 한다. |
+| 동일 입력 비교 | 기존 수집의 동일 입력으로 24시간 이상 그룹별 최종 상태, 공백과 실패 이력을 대조한다. EV_COMPARISON_HOURS와 EV_COMPARISON_RESULT=pass는 실제 확인한 뒤에만 기록한다. |
+
+1. 정상 웹과 조회 Worker 버전, 매핑, manifest, 호출 원장 및 D1 복구 시각을 기록한다. 최근 수집 완료 직후 EV_STATUS_OWNER=hold로 바꾸고 실행 중인 기존 수집이 없는지 확인한다.
+2. activate를 실행한다. 동일 릴리스의 매핑과 BASE를 새로 만들고 최신성, 이전 세대, 원장을 확인한다. 6분 이상 지난 자료나 역행하는 시각은 거부한다. 이전 DELTA는 새 기준본을 확정할 때만 교체하고 호출 원장은 보존한다.
+3. 매분 수집의 첫 성공 후 모든 그룹에 대해 조회를 시험한다. 실패 시 트리거와 그룹 조회를 끈다. 정상일 때만 EV_STATUS_OWNER=cron으로 바꾼다. Actions는 기존 5분 예약 시각에 하루 한 번의 기본정보 수집이 필요한지만 판단한다.
+4. 웹에서 `?status-preview=1`로 지도·목록·상세와 Android를 점검한다. 이상이 없을 때만 웹 변수 PUBLIC_EV_GROUP_READS=true를 적용해 재배포한다. observe를 now, 1h, 24h, 48h에 각각 실행한다. 기록은 최근 24시간만 보관하므로 각 실행 로그를 남긴다. CPU·계정 총량과 화면 오류는 별도 대조한다.
+
+## 복구
+
+- 오표시는 웹 PUBLIC_EV_GROUP_READS를 해제해 배포하고 stop으로 신규 트리거와 묶음 조회를 끈다. Cloudflare의 기존 조회 Worker 버전도 보관한다.
+- stop 완료, 예약 0건, 진행 중 수집 종료와 최종 호출량을 확인한 뒤 EV_STATUS_OWNER=actions로 돌린다. 변경분 공백이 10분 이상이면 전체 수집본을 새로 만든다. 확인 범위를 수동으로 연장하지 않는다.
+- 새 충전기나 행정구역 변경은 수집 실패 원인과 해당 시점의 등록부를 대조하고 시군구 배정을 수정한다. 동일 릴리스의 매핑과 카탈로그로 재적재한다. 확인 구간의 공백이 10분 미만이면 중첩 조회로 보강한다. 그 외에는 전체 수집부터 재시작한다.
+- 운영 수집과 별도로 설정된 감시 작업은 읽기 전용으로 유지한다. 관찰 중에는 추가 수집이나 외부 키 검사 호출을 하지 않는다.
