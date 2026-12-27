@@ -101,3 +101,33 @@ test('a failed page or a stale owner cannot partially publish the partitioned co
   const data=await batchReader(db,groups,()=>(epoch+120)*1000)([id(0),id(1)]);
   assert.deepEqual(data.stations.map(s=>s.chargers[0].status),['3','3']);
 });
+test('segmented compaction matches full reads across ring wrap and rejects stale segments',async()=>{
+  const {compact,compactSegment}=await import('../lib/segments.js');
+  const {readGroup}=await import('../lib/minute-store.js');
+  for(const stations of [1,4,5,47,101]){
+    const db=localDb(),rows=[];
+    for(let i=0;i<stations;i++)for(const cid of ['01','02'])rows.push([id(i),cid,'11','2',epoch-50,epoch]);
+    db.prepare("INSERT INTO status_patch(slot,kind,generation,seq,coverage,payload) VALUES(1,'BASE','r',48,?,?)")
+      .bind(epoch,pack(rows)).run();
+    const delta=n=>rows.map(([s,c],k)=>[s,c,(n+k)%2?'2':'3',epoch+n,epoch+n]);
+    for(let n=49;n<=79;n++)db.prepare("INSERT INTO status_patch(slot,kind,generation,seq,coverage,g01) VALUES(?,'DELTA','r',?,?,?)")
+      .bind(33+(n-1)%64,n,epoch+n,JSON.stringify(delta(n))).run();
+    const last={generation:'r',seq:79},groups={rangeGeneration:'r',record:(s,c)=>Number(s.slice(1))*2+Number(c)-1};
+    const full=await readGroup(db,'g01',last);
+    full.apply(delta(80));
+    const merged=await compact(db,groups,last,1,JSON.stringify(delta(80)),(...args)=>compactSegment(db,...args));
+    assert.equal(merged,full.encode());
+    await assert.rejects(()=>compact(db,groups,last,1,null,(...args)=>{
+      db.prepare('UPDATE status_patch SET seq=80 WHERE slot=1').run();
+      return compactSegment(db,...args);
+    }),/RELOAD_REQUIRED/);
+  }
+});
+test('compact page keys reject cross-page duplicates and invalid offsets',()=>{
+  const page=key=>({length:1,total:2,keys:new Uint32Array([key]),fragments:[]});
+  for(const i of [1,8,65537,2097151]){
+    const m=parts();m.add(page(i));
+    assert.throws(()=>m.add(page(i)),/OVERLAPPING_PAGES/);
+  }
+  for(const i of [0,-1,2097152])assert.throws(()=>parts().add(page(i)),/MAPPING_REQUIRED/);
+});

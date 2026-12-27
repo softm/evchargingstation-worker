@@ -2,6 +2,7 @@
 // Unlike the actual Worker, all of the CPU here belongs to one Node process.
 import {decodePart,parts,pageWidth} from '../lib/status-parts.js';
 import {reserveCall,publish} from '../lib/minute-store.js';
+import {compact,compactSegment} from '../lib/segments.js';
 export {pageWidth};
 export function replayParts(db,groups,pages){
   return {buffer:parts(),
@@ -9,6 +10,10 @@ export function replayParts(db,groups,pages){
       await reserveCall(db,m.minute,limit);
       return decodePart(pages[m.pages],groups,m.pages+1,pageWidth,total,m.coverage);
     },
-    commit:(last,m,patches)=>publish(db,last,m,null,patches)
+    async commit(last,m,patches){
+      const slot=1+last.seq%32;
+      const payload=await compact(db,groups,last,slot,patches[slot-1],(...args)=>compactSegment(db,...args));
+      return publish(db,last,m,null,patches,payload);
+    }
   };
 }

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from copy import copy
+
 import json
 import os
 import re
@@ -250,6 +252,7 @@ class OpenDataClient:
         timeout: int = 30,
         retries: int = 2,
         network_retry_timeout: int | None = None,
+        status_page_size: int | None = None,
         opener: Callable[..., Any] = urlopen,
         clock: Callable[[], datetime] = utcnow,
         sleeper: Callable[[float], None] = time.sleep,
@@ -264,6 +267,9 @@ class OpenDataClient:
         # unquote (not unquote_plus) preserves '+' in a decoded service key.
         self._service_key = unquote(service_key.strip())
         self.budget = budget or CallBudget()
+        if status_page_size is not None and not 10 <= status_page_size <= 9999:
+            raise ValueError("status_page_size must be between 10 and 9999")
+        self.status_page_size = status_page_size
         self.page_size = page_size
         self.timeout = timeout
         self.network_retry_timeout = network_retry_timeout
@@ -318,7 +324,7 @@ class OpenDataClient:
                     reason = getattr(exc, "reason", exc)
                     category = "timeout" if isinstance(reason, TimeoutError) else "transport"
                     print("EV network", operation, "page", page_no, "attempt", attempt+1,
-                          "window", parameters.get("period", 0), "seconds", timeout, category, flush=True)
+                          "window", parameters.get("period", 0), "rows", self.page_size, "seconds", timeout, category, flush=True)
                 failure = CollectionError("NETWORK_ERROR", "공공데이터 서버 연결 또는 응답 수신에 실패했습니다.", retryable=True)
             except CollectionError as error:
                 failure = error
@@ -328,6 +334,12 @@ class OpenDataClient:
             timeout = self.timeout
             if failure.code == "NETWORK_ERROR" and self.network_retry_timeout:
                 timeout = self.network_retry_timeout
+                # No response accepted yet. A smaller page is safe only on the
+                # first request of this isolated batch, never after page 1.
+                if operation == "getChargerStatus" and page_no == 1 and self.status_page_size and self.page_size > 2500:
+                    self.page_size = max(2500, self.page_size // 2)
+                    query["numOfRows"] = self.page_size
+                    request = Request(f"{API_BASE}/{operation}?{urlencode(query)}", headers=dict(request.header_items()))
             self.sleeper(min(2 ** attempt, 4))
         raise AssertionError("unreachable")
 
@@ -364,6 +376,18 @@ class OpenDataClient:
         return Batch(received, started, self.clock(), total, expected_pages)
 
     def fetch_all(self, operation: str, **parameters: Any) -> Batch:
+        if operation == "getChargerStatus" and self.status_page_size:
+            # One batch-local cursor and the original account-wide call budget.
+            batch = copy(self)
+            batch.page_size = min(self.page_size, self.status_page_size)
+            result = batch._fetch_pages(operation, **parameters)
+            if os.environ.get("EV_COMPARE_INPUT") == "true":
+                print("EV status window", parameters.get("period", 0), "rows", batch.page_size,
+                      "pages", result.pages, "elapsed", round((result.completed_at-result.started_at).total_seconds(), 2), flush=True)
+            return result
+        return self._fetch_pages(operation, **parameters)
+
+    def _fetch_pages(self, operation: str, **parameters: Any) -> Batch:
         if operation == "getChargerInfo" and self.inventory_workers > 1:
             return self._parallel_inventory(**parameters)
         started = self.clock()

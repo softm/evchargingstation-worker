@@ -24,3 +24,25 @@ class CollectionRecovery(unittest.TestCase):
         with self.assertRaises(CollectionError):
             client._page("getChargerInfo", 1, {})
         self.assertEqual(opener.call_count, 1)
+
+    def test_status_downsize_stays_local_and_consistent(self):
+        import io, json
+        from urllib.parse import urlsplit, parse_qs
+        def page(num, size, total):
+            return io.BytesIO(json.dumps(dict(resultCode="00", pageNo=num, totalCount=total,
+                items=dict(item=[{"statId":"ST01","chgerId":"01"}]*size))).encode())
+        for fail_at, responses, sizes in (
+            (1,[TimeoutError(),page(1,2500,2501),page(2,1,2501)],[5000,2500,2500]),
+            (2,[page(1,5000,5001),TimeoutError(),page(2,1,5001)],[5000,5000,5000])):
+            budget=Mock()
+            opener=Mock(side_effect=responses+[page(1,1,1)])
+            client=OpenDataClient("test",budget=budget,opener=opener,sleeper=lambda _: None,
+                                  status_page_size=5000,network_retry_timeout=60)
+            batch=client.fetch_all("getChargerStatus",period=7)
+            self.assertEqual((len(batch.items),batch.pages),(sizes[-1]+1,2))
+            client.fetch_all("getChargerInfo")
+            qs=[parse_qs(urlsplit(c.args[0].full_url).query) for c in opener.call_args_list]
+            self.assertEqual([int(q["numOfRows"][0]) for q in qs],sizes+[9999])
+            self.assertEqual([int(q["pageNo"][0]) for q in qs],[1,fail_at,2,1])
+            self.assertEqual(budget.consume.call_count,4)
+            self.assertEqual(client.page_size,9999)
