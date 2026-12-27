@@ -22,8 +22,8 @@ export default {
       if(url.pathname==='/ready')return Response.json({ok:true});
       if(!url.pathname.startsWith('/feed'))return new Response('',{status:400});
       const pages=(await req.text()).split('\n');
-      const result=await collectMinute({db,...partitioned(ctx),serviceKey:'test-only',limit:500,scheduledTime:time,
-        now:()=>time,fetcher:async url=>new Response(pages[Number(url.searchParams.get('pageNo'))-1])});
+      const result=await collectMinute({db,...partitioned(ctx,pages),serviceKey:'test-only',limit:500,scheduledTime:time,
+        now:()=>time});
       return Response.json(result);
     }catch(e){return Response.json({code:e.code||'TEST_FAILED'},{status:503})}
   }

@@ -136,13 +136,14 @@ async function execute(){
     const pages=[];
     for(let i=0;i<count;i+=1024)pages.push(JSON.stringify({resultCode:'00',totalCount:count,pageNo:pages.length+1,items:{item:changes.slice(i,i+1024)}}));
     const result=await invoke('feed-'+count+'-'+(++requests),time,pages.join('\n'));
+    await wait(1100);
     clock=time;
     if(result.seq===seq+1&&result.changes===count)seq++;
   }
   async function read(width){
     const ids=lookup.slice(0,width).flatMap(arr=>arr.slice(0,96/width));
     const r=await invoke('read-'+width+'-'+(++requests),clock,JSON.stringify(ids));
-    if(r.stations)assert(r.stations.length===96&&r.seq===seq);
+    assert(r.stations?.length===96&&r.seq===seq,'Invalid read response');
   }
   await read(1);await read(8);
   for(const n of [128,128,512,1024,2048,4096,12800,12800]){
