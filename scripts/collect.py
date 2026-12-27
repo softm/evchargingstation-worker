@@ -54,6 +54,7 @@ def main() -> int:
                            inventory_workers=arguments.inventory_workers, network_retry_timeout=60),
             output_dir=arguments.output, state_dir=arguments.state_dir,
             period=arguments.period,
+            adaptive_period=os.environ.get("EV_COMPARE_INPUT") == "true",
             catch_up_enabled=os.environ.get("EV_STATUS_OWNER") != "cron",
             inventory_refresh_seconds=positive_environment("INVENTORY_REFRESH_SECONDS", 86400),
             release_retention=positive_environment("RELEASE_RETENTION", 3),

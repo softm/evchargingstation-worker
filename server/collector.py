@@ -217,6 +217,7 @@ class Collector:
         state_dir: Path,
         mode: str = "snapshot",
         period: int = 10,
+        adaptive_period: bool = False,
         inventory_refresh_seconds: int = 86400,
         catch_up_enabled: bool = True,
         release_retention: int = 3,
@@ -232,6 +233,7 @@ class Collector:
         self.state_path = self.state_dir / "state.json"
         self.mode = mode
         self.period = period
+        self.adaptive_period = adaptive_period
         self.inventory_refresh_seconds = inventory_refresh_seconds
         self.catch_up_enabled = catch_up_enabled
         self.release_retention = max(2, release_retention)
@@ -268,13 +270,26 @@ class Collector:
         }, batch
 
     def _delta(self, old: dict[str, Any]) -> tuple[dict[str, Any], Batch]:
-        batch = self.client.fetch_all("getChargerStatus", period=self.period)
         coverage = parse_iso(old.get("statusCoverageAt"))
-        # Every page uses a moving relative window. The final page must still
-        # reach the previous coverage, even if the first page started in time.
-        if not coverage or batch.completed_at - coverage > timedelta(minutes=self.period):
-            raise CollectionError("STATUS_GAP", "상태 변경을 조회할 수 있는 기간을 초과해 전체 재동기화가 필요합니다.")
-        if batch.completed_at - batch.started_at >= timedelta(minutes=self.period):
+        if not coverage:
+            raise CollectionError("STATUS_GAP", "상태 기준 시각이 없습니다.")
+        window = self.period
+        if self.adaptive_period:
+            # Include at least one minute of overlap for the last response page.
+            age = (self.clock() - coverage).total_seconds()
+            if age < 0 or age > self.period * 60:
+                raise CollectionError("STATUS_GAP", "변경분 조회 범위를 벗어났습니다.")
+            window = min(self.period, int(age // 60) + 2)
+        batch = self.client.fetch_all("getChargerStatus", period=window)
+        if batch.completed_at - coverage > timedelta(minutes=window):
+            # Discard the entire short attempt. Only a complete replacement
+            # covering the original checkpoint may advance the public clock.
+            if window < self.period and (self.clock()-coverage).total_seconds() < self.period*60-30:
+                window = self.period
+                batch = self.client.fetch_all("getChargerStatus", period=window)
+            if batch.completed_at - coverage > timedelta(minutes=window):
+                raise CollectionError("STATUS_GAP", "상태 변경을 조회할 수 있는 기간을 초과해 전체 재동기화가 필요합니다.")
+        if batch.completed_at - batch.started_at >= timedelta(minutes=window):
             raise CollectionError("STATUS_GAP", "상태 페이지 수집 시간이 조회 범위를 초과해 전체 재동기화가 필요합니다.")
         rows = old["rows"].copy()  # Updates replace whole records, never mutate shared values.
         for incoming in batch.items:
