@@ -51,7 +51,8 @@ def main() -> int:
             implementation = ComparisonCollector
         collector = implementation(
             OpenDataClient(service_key, budget=budget, page_size=arguments.page_size,
-                           inventory_workers=arguments.inventory_workers, network_retry_timeout=60),
+                           inventory_workers=arguments.inventory_workers, network_retry_timeout=60,
+                           status_page_size=5000 if os.environ.get("EV_COMPARE_INPUT") == "true" else None),
             output_dir=arguments.output, state_dir=arguments.state_dir,
             period=arguments.period,
             adaptive_period=os.environ.get("EV_COMPARE_INPUT") == "true",
