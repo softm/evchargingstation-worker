@@ -1,3 +1,4 @@
+export {StatusRead} from '../lib/status-read.js';
 // Only for a temporary test Worker with its own short-lived D1. No provider access.
 import {partitioned,groups} from '../lib/partition.js';
 export {StatusPage} from '../lib/partition.js';
@@ -16,7 +17,7 @@ export default {
     try{
       if(url.pathname.startsWith('/read-')){
         const ids=await req.json();
-        const data=await batchReader(db,groups,()=>time,groups.generation)(ids);
+        const data=await batchReader(db,groups,()=>time,groups.generation)(ids,ctx.exports.StatusRead);
         return Response.json(data);
       }
       if(url.pathname==='/ready')return Response.json({ok:true});

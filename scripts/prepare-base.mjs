@@ -23,7 +23,7 @@ for(const info of manifest.regions){
   const region=JSON.parse(gunzipSync(await readFile(join(root,info.path))));
   assert.equal(region.statusCoverageAt,manifest.statusCoverageAt);
   for(const station of region.stations){
-    const pattern=[station.operatorId,...station.chargers.map(c=>c.id)];
+    const pattern=[station.operatorId,...station.chargers.map(c=>c.id).sort()];
     const json=JSON.stringify(pattern);
     if(!patternIds.has(json)){patternIds.set(json,patterns.length);patterns.push(pattern)}
     catalog.set(station.id,patternIds.get(json));
