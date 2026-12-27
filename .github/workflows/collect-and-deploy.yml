@@ -20,6 +20,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+      receipt: ${{ steps.receipt.outcome }}
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || (vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -44,6 +47,7 @@ jobs:
       - name: Enforce a single collection owner
         id: mode
         env:
+          OWNER: ${{ vars.EV_STATUS_OWNER }}
           HANDOFF: ${{ vars.EV_COLLECTION_HANDOFF }}
           MODE: ${{ inputs.collection_mode || 'auto' }}
           EVENT: ${{ github.event_name }}
@@ -56,20 +60,32 @@ jobs:
           else
             if [ "$MODE" = import ]; then echo '::error::Legacy imports are closed'; exit 1; fi
             python -m scripts.seed_budget
+            python -m scripts.collection_receipt
+            MODE="$(MODE="$MODE" python -m scripts.collection_owner)"
+            if [ "$MODE" = idle ]; then
+              echo "mode=idle" >> "$GITHUB_OUTPUT"
+              echo 'No collection due under the selected change-feed owner.'
+              exit 0
+            fi
             if [ "$EVENT" = push ] && python scripts/can-reuse-snapshot.py public/data/manifest.json; then MODE=skip; fi
             if [ "$MODE" != skip ] && [ "$KEY_READY" != true ]; then echo '::error::Missing collection key'; exit 1; fi
           fi
           mkdir -p public/data
           if [ ! -s public/data/fees.json ]; then cp data/fees.json public/data/; fi
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+      - name: Install runtime dependencies for the Worker codec
+        if: steps.mode.outputs.mode != 'idle'
+        run: npm ci --omit=dev --ignore-scripts --no-fund --no-audit
       - name: Import verified legacy data without upstream calls
         if: steps.mode.outputs.mode == 'import'
         run: node scripts/import-pages.mjs
       - name: Collect official data
         id: collect
-        if: steps.mode.outputs.mode != 'import' && steps.mode.outputs.mode != 'skip'
+        if: contains(fromJSON('["auto","full","status"]'), steps.mode.outputs.mode)
         env:
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
+          EV_STATUS_OWNER: ${{ vars.EV_STATUS_OWNER }}
+          EV_COMPARE_INPUT: ${{ vars.EV_STATUS_OWNER != 'cron' }}
           REQUESTED_MODE: ${{ steps.mode.outputs.mode }}
           MAX_API_CALLS_PER_RUN: ${{ vars.MAX_API_CALLS_PER_RUN || '100' }}
           MAX_API_CALLS_PER_DAY: ${{ vars.MAX_API_CALLS_PER_DAY || '1000' }}
@@ -81,6 +97,13 @@ jobs:
         run: |
           python -m scripts.record_collection_attempt
           cat public/data/collection-attempt.json
+          python - <<'PYTHON'
+          import json, pathlib
+          f = pathlib.Path('.cache/evchargingstation/budget.json')
+          if f.exists():
+              d = json.loads(f.read_text())
+              print('KST ledger', d['date'], int(d['calls']))
+          PYTHON
       - name: Refresh approved tariff catalog
         if: steps.collect.outcome == 'success'
         continue-on-error: true
@@ -95,15 +118,51 @@ jobs:
             .cache/evchargingstation
             public/data
           key: ev-data-v2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Record real collection candidate with its original trigger
+        id: receipt
+        if: steps.collect.outcome == 'success' && vars.EV_STATUS_OWNER != 'cron'
+        run: RECORD=true python -m scripts.collection_receipt
       - name: Build and verify regions, search index and 256 registries
+        if: steps.mode.outputs.mode != 'idle'
         run: node scripts/build-pages.mjs
+      - name: Rebuild and check the mapping against the immutable release
+        if: steps.mode.outputs.mode != 'idle'
+        run: |
+          npm run groups:build -- --from .pages/data
+          npm run groups:check -- --from .pages/data
+          node scripts/compile-groups.mjs
+          node scripts/prepare-base.mjs .pages/data
+          node scripts/build-pages.mjs
+      - name: Compare the exact current batch without another API call
+        if: steps.collect.outcome == 'success' && vars.EV_STATUS_OWNER != 'cron'
+        run: node scripts/compare-batch.mjs
+      - uses: actions/upload-artifact@v4
+        if: steps.collect.outcome == 'success' && vars.EV_STATUS_OWNER != 'cron'
+        with:
+          name: ev-receipt-${{ github.run_attempt }}
+          path: .cache/ev-candidate.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+      - name: Archive the validated mapping without secrets or the API ledger
+        if: steps.mode.outputs.mode != 'idle'
+        uses: actions/upload-artifact@v4
+        with:
+          name: station-map-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          path: |
+            data/district-groups.json
+            data/station-groups.json.gz
+            data/station-groups.meta.json
       - uses: actions/upload-pages-artifact@v5.0.0
+        if: steps.mode.outputs.mode != 'idle'
         with:
           name: ev-data-${{ github.run_attempt }}
           path: .pages
           retention-days: 1
   deploy:
     needs: build
+    if: needs.build.outputs.mode != 'idle'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -130,3 +189,42 @@ jobs:
           path: .cache/pages-artifact
       - run: mkdir -p .pages && tar -xf .cache/pages-artifact/artifact.tar -C .pages
       - run: node scripts/verify-pages.mjs
+
+      - uses: actions/download-artifact@v4
+        if: needs.build.outputs.receipt == 'success'
+        with:
+          name: ev-receipt-${{ github.run_attempt }}
+          path: .cache
+      - uses: actions/cache/restore@v4
+        if: needs.build.outputs.receipt == 'success'
+        with:
+          key: ev-receipts-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ev-receipts-v1-
+          path: .cache/ev-receipts.json
+      - name: Confirm the ledger only after verifying published files
+        if: needs.build.outputs.receipt == 'success'
+        run: |
+          node --input-type=module <<'NODE'
+          import {readFileSync,existsSync,writeFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          import {extendComparison} from './scripts/gate.mjs';
+          const read=file=>JSON.parse(readFileSync(file,'utf8'));
+          const file='.cache/ev-receipts.json';
+          const rows=existsSync(file)?read(file):[];
+          const row=read('.cache/ev-candidate.json');
+          assert.equal(row.run,process.env.GITHUB_RUN_ID);
+          assert.equal(row.event,process.env.GITHUB_EVENT_NAME);
+          assert.equal(row.coverage,read('.pages/data/manifest.json').statusCoverageAt);
+          assert(row.originCalls>0);
+          row.published=true;
+          row.comparisonSince=extendComparison(row,rows.at(-1));
+          console.log(JSON.stringify(row));
+          const hours=row.comparisonSince?(Date.parse(row.coverage)-Date.parse(row.comparisonSince))/3600000:0;
+          console.log('Comparison duration (hours)',hours.toFixed(3));
+          writeFileSync(file,JSON.stringify([...rows.filter(x=>x.run!==row.run),row].slice(-3)));
+          NODE
+      - uses: actions/cache/save@v4
+        if: needs.build.outputs.receipt == 'success'
+        with:
+          key: ev-receipts-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .cache/ev-receipts.json

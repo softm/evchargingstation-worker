@@ -1,0 +1,76 @@
+name: EV minute feed release and observation
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: Run a dry deployment, switch ownership, inspect or stop
+        required: true
+        type: choice
+        options: [dry, activate, observe, stop]
+        default: dry
+      checkpoint:
+        type: choice
+        description: Observation point since cutover
+        options: [now, 1h, 24h, 48h]
+        default: now
+permissions:
+  contents: read
+concurrency:
+  group: ev-cloud-stage
+  cancel-in-progress: false
+jobs:
+  operation:
+    if: github.repository == 'softm/evchargingstation-worker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      WRANGLER_HIDE_BANNER: 'true'
+      MODE: ${{ inputs.command }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+      - if: inputs.command != 'observe'
+        run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Validate the same published release without any credentials
+        if: inputs.command == 'dry' || inputs.command == 'activate'
+        run: |
+          node scripts/import-pages.mjs --current
+          node scripts/build-pages.mjs
+          npm run groups:build -- --from .pages/data
+          npm run groups:check -- --from .pages/data
+          npm run check
+          node scripts/prepare-base.mjs .pages/data
+          node_modules/.bin/wrangler deploy --dry-run -c wrangler.collector.toml --outdir dist/collector
+          node scripts/check-minute.mjs
+          node scripts/status-rollout.mjs dry
+      - uses: actions/cache/restore@v4
+        if: inputs.command == 'activate'
+        with:
+          key: ev-receipts-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ev-receipts-v1-
+          path: .cache/ev-receipts.json
+          fail-on-cache-miss: true
+      - name: Apply only the selected operation
+        if: inputs.command != 'dry'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          DATA_GO_KR_SERVICE_KEY: ${{ inputs.command == 'activate' && secrets.DATA_GO_KR_SERVICE_KEY || '' }}
+          CHECKPOINT: ${{ inputs.checkpoint }}
+          EV_STATUS_OWNER: ${{ vars.EV_STATUS_OWNER }}
+          EV_STATUS_DAY_BUDGET: ${{ vars.EV_STATUS_DAY_BUDGET }}
+          EV_STATUS_APPROVED_DAILY: ${{ vars.EV_STATUS_APPROVED_DAILY }}
+          EV_INFO_APPROVED_DAILY: ${{ vars.EV_INFO_APPROVED_DAILY }}
+          EV_DIRECT_RESERVE: ${{ vars.EV_DIRECT_RESERVE }}
+          MAX_API_CALLS_PER_DAY: ${{ vars.MAX_API_CALLS_PER_DAY || '1000' }}
+          EV_COMPARISON_RESULT: ${{ vars.EV_COMPARISON_RESULT }}
+          EV_COMPARISON_HOURS: ${{ vars.EV_COMPARISON_HOURS }}
+          EV_CLOUD_PEAK_CPU_MS: ${{ vars.EV_CLOUD_PEAK_CPU_MS }}
+          EV_ACCOUNT_READS_DAILY: ${{ vars.EV_ACCOUNT_READS_DAILY }}
+          EV_ACCOUNT_WRITES_DAILY: ${{ vars.EV_ACCOUNT_WRITES_DAILY }}
+        run: node scripts/status-rollout.mjs "$MODE"

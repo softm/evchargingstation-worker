@@ -1,0 +1,41 @@
+name: Verify an isolated initial EV baseline
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ev-cloud-stage
+  cancel-in-progress: false
+jobs:
+  initialize:
+    if: github.repository == 'softm/evchargingstation-worker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      WRANGLER_SEND_METRICS: "false"
+      WRANGLER_HIDE_BANNER: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - name: Validate the public snapshot without making any provider requests
+        run: |
+          node scripts/import-pages.mjs --current
+          node scripts/build-pages.mjs
+          npm run groups:build -- --from .pages/data
+          npm run groups:check -- --from .pages/data
+          npm run check
+          node scripts/prepare-base.mjs .pages/data
+          node_modules/.bin/wrangler deploy --dry-run -c wrangler.collector.toml --outdir dist/collector
+          node scripts/check-minute.mjs
+          node scripts/replay-minute.mjs 1441
+      - name: Initialize only an empty database and verify every byte without binding any Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node --input-type=module -e "import {connect,seed} from './scripts/cloud.mjs'; await seed(await connect(),true)"
