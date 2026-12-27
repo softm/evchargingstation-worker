@@ -73,6 +73,16 @@ jobs:
               print('::warning::No cached EV data for scheduled run.')
           PYTHON
           fi
+          if [ "$EVENT" = workflow_dispatch ] && [ "$GITHUB_ACTOR" = 'github-actions[bot]' ]; then
+            if [ "${{ vars.PAUSE_EV_COLLECTION == 'true' }}" = true ] || { [ -n "$OWNER" ] && [ "$OWNER" != actions ]; }; then
+              echo "mode=idle" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if python scripts/can-reuse-snapshot.py public/data/manifest.json; then
+              echo "mode=idle" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           if [ -z "$HANDOFF" ]; then
             if [ "$EVENT" = push ]; then MODE=import; fi
             if [ "$MODE" != import ]; then echo '::error::Handoff is not complete'; exit 1; fi

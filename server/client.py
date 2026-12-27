@@ -312,7 +312,13 @@ class OpenDataClient:
                 except (OSError, HTTPException, ValueError, RecursionError):
                     # Missing, unreadable or malformed bodies retain HTTP status.
                     pass
-            except (URLError, TimeoutError, OSError, HTTPException):
+            except (URLError, TimeoutError, OSError, HTTPException) as exc:
+                # Never include a raw exception, URL, credentials or response body.
+                if os.environ.get("EV_COMPARE_INPUT") == "true":
+                    reason = getattr(exc, "reason", exc)
+                    category = "timeout" if isinstance(reason, TimeoutError) else "transport"
+                    print("EV network", operation, "page", page_no, "attempt", attempt+1,
+                          "window", parameters.get("period", 0), "seconds", timeout, category, flush=True)
                 failure = CollectionError("NETWORK_ERROR", "공공데이터 서버 연결 또는 응답 수신에 실패했습니다.", retryable=True)
             except CollectionError as error:
                 failure = error
