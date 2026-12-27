@@ -1,0 +1,10 @@
+lib/stations.json
+public/
+.vercel/
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+dist/
+.cache/
+.compiled/
