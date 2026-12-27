@@ -30,3 +30,25 @@ class SnapshotReuseTest(unittest.TestCase):
             path.write_text(json.dumps(manifest))
             shard.unlink()
             self.assertFalse(module.can_reuse(path, now))
+
+    def test_bot_waits_only_at_boundary_and_rechecks_checkpoint(self):
+        from datetime import timedelta
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'manifest.json'
+            (Path(d)/'11.json').write_text('{}')
+            now=datetime.now(timezone.utc).replace(microsecond=0)
+            def update(age):
+                path.write_text(json.dumps(dict(generatedAt=now.isoformat(),totalStations=1,
+                    statusCoverageAt=(now-timedelta(seconds=age)).isoformat(),regions=[dict(path='11.json')])))
+            for age,delay in [(60,0),(209,0),(210,91),(293,8),(300,1),(301,0)]:
+                update(age)
+                seen=[]
+                def advance(seconds):
+                    seen.append(seconds)
+                    update(age+seconds)
+                self.assertEqual(module.can_reuse(path,now,wait_near_expiry=True,sleep=advance),age<210)
+                self.assertEqual(seen,[delay] if delay else [])
+            update(293)
+            self.assertTrue(module.can_reuse(path,now,wait_near_expiry=True,sleep=lambda _:update(1)))
+            update(293)
+            self.assertTrue(module.can_reuse(path,now,sleep=lambda _:self.fail('push should not wait')))
