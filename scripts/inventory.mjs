@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { validStationId } from '../lib/station-groups.js';
 
-const base = 'https://ev.softm.net/data/';
+import { DATA_ROOT as base } from '../lib/data-root.js';
 const positive = n => Number.isSafeInteger(n) && n > 0;
 function check(condition, message) {
   if (!condition) throw new Error(message);

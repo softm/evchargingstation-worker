@@ -1,9 +1,9 @@
+import { DATA_ROOT as root } from './lib/data-root.js';
 import {createStatusService,StatusError} from './lib/status-service.js';
 import {createHandler} from './lib/http.js';
 import {shard} from './lib/shards.js';
 
 const origins=new Set(['https://ev.softm.net','https://softm.github.io']);
-const root='https://ev.softm.net/data/';
 const cacheKey=key=>'https://evchargingstation-status.softm.workers.dev/internal/'+encodeURIComponent(key);
 const edge={
   async get(key){return (await caches.default.match(cacheKey(key)))?.json();},

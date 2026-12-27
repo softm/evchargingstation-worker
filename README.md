@@ -1,16 +1,26 @@
 # 충전한눈 Worker
 
 충전한눈 상태 조회 API와 충전소 ID별 지역 그룹 매핑을 관리합니다.
-웹과 전국 충전소 원본 수집은 [evchargingstation](https://github.com/softm/evchargingstation)에서 관리합니다.
+웹 화면은 [evchargingstation](https://github.com/softm/evchargingstation)에서 관리합니다.
 
 운영 Worker 이름은 `evchargingstation-status`입니다. 공공데이터 인증키는 Worker Secret으로 관리하며 저장소에 넣지 않습니다.
+
+## 전국 수집과 GitHub Pages
+
+[데이터 목록](https://softm.github.io/evchargingstation-worker/data/manifest.json) · [수집 현황](https://ev.softm.net/data-status.html) · [실행 내역](https://github.com/softm/evchargingstation-worker/actions/workflows/collect-and-deploy.yml)
+
+- 이 저장소의 Actions가 전국 자료, 요금, 수집 시각, 검색 인덱스와 256개 등록부를 만든다. Pages 아티팩트는 .pages 디렉터리만 포함한다. 인증키와 요청 원장, 원본 상태 캐시는 포함하지 않는다.
+- 첫 게시에서는 기존 정상 스냅샷만 검증해 옮긴다. 웹 저장소의 수집을 중지하고 마지막 KST 일일 원장 날짜와 횟수를 확인한 다음 이 저장소의 Actions 변수 EV_COLLECTION_HANDOFF에 YYYY-MM-DD:횟수 형식으로 설정한다. 이 값이 있어야 예약 수집이 켜지고 이전 주소로부터 가져오기는 닫힌다. 이후에도 값을 유지한다. 새 원장에서 더 큰 횟수를 줄이지 않는다.
+- 한국환경공단 키는 이 저장소의 DATA_GO_KR_SERVICE_KEY Secret에 등록한다. PAUSE_EV_COLLECTION=true는 예약 일시 중지다. 5분 간격 실행은 GitHub 상황에 따라 지연될 수 있다. 기본 한도는 실행당 100회, KST 하루 1,000회다. 승인된 요금표 수집만 CHARGEINFO_REUSE_APPROVED로 활성화한다.
+- auto는 24시간 주기 또는 상태 확인 공백이 10분을 넘으면 전체 수집을 수행한다. full은 전체 수집, status는 변경분을 우선하며 상태 공백은 전체 수집으로 복구한다. skip은 기존 캐시를 다시 게시한다. 실패한 수집은 이전 정상 게시본을 유지하고 Actions에서 실패로 보고한다. Pages 게시와 Cloudflare 코드 배포는 별도 작업이다.
+- 로컬 검증은 python -m unittest discover -s tests, npm run check, node scripts/import-pages.mjs --current, node scripts/build-pages.mjs 순서로 진행한다.
 
 ## 범위
 
 - 웹의 `services/status-api`와 서버 테스트를 [웹 기준 커밋 8f174f8](https://github.com/softm/evchargingstation/commit/8f174f86ae4dc7403a284944fc86b5f0c08c1c3c)에서 분리했다. Worker 진입점은 `index.js`, 요청 처리는 `worker.js`, 직접 조회와 검증은 `lib/`가 담당한다.
-- 웹이 만드는 기존 `status-v1/00.json`부터 `ff.json` 파일은 충전소 검증과 정기 수집 상태 제공에 계속 사용한다. 파일 이름은 충전소 ID로 계산하며 지역 그룹과 별개다.
+- 이 저장소가 게시하는 `status-v1/00.json`부터 `ff.json` 파일은 충전소 검증과 정기 수집 상태 제공에 계속 사용한다. 파일 이름은 충전소 ID로 계산하며 지역 그룹과 별개다.
 - [상태 API](STATUS_API.md)의 기존 주소와 필드를 유지한다. 매핑이 있는 충전소의 성공 응답은 `stationGroup`도 제공한다. 신규 충전소가 아직 매핑에 없으면 이 필드를 생략한다. 매핑은 운영사, 시도, 충전소 등록 여부 검증을 대체하지 않는다.
-- 이 저장소에는 매분 Cron 및 D1 쓰기 작업이 설정되어 있지 않다. 웹의 정기 수집 일정도 유지한다.
+- 이 저장소에는 매분 Cron 및 D1 쓰기 작업이 설정되어 있지 않다. 전국 수집은 이 저장소의 GitHub Actions에서 담당한다.
 
 ## 검증과 갱신
 
@@ -25,13 +35,13 @@ npm run check
 
 | 명령 | 동작 |
 |---|---|
-| `npm run groups:build` | 공개된 웹 manifest와 전국 지역별 gzip을 읽어 고정 배정표로 매핑을 갱신한다. |
+| `npm run groups:build` | 공개된 데이터 manifest와 전국 지역별 gzip을 읽어 고정 배정표로 매핑을 갱신한다. |
 | `npm run groups:check` | 현재 공개 자료로 매핑을 재계산하고 저장된 매핑과 비교한다. |
 | `npm run groups:build -- --from /path/to/data` | 로컬에 보관한 동일한 구조의 manifest와 releases 디렉터리로 다시 생성한다. |
 | `npm run groups:check -- --from /path/to/data` | 로컬 수집본과 매핑을 비교한다. |
 | `npm run build:registry` | 선택 사항인 서버 미리보기용 등록부를 생성한다. 웹 기본 빌드에는 필요 없다. |
 
-웹 수집본이 갱신되면 매핑 생성과 검증을 실행한다. `git diff --stat -- data`에서 크기와 건수 변화를 검토한 후 압축 파일과 메타데이터를 같은 커밋에 포함한다. 자동 재게시 작업은 없다. 배포된 Worker는 배포 시점의 매핑을 사용한다.
+공개 수집본이 갱신되면 매핑 생성과 검증을 실행한다. `git diff --stat -- data`에서 크기와 건수 변화를 검토한 후 압축 파일과 메타데이터를 같은 커밋에 포함한다. 자동 재게시 작업은 없다. 배포된 Worker는 배포 시점의 매핑을 사용한다.
 
 ## 매핑 계약
 
