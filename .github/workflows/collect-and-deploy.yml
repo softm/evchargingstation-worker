@@ -78,7 +78,7 @@ jobs:
               echo "mode=idle" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            if python scripts/can-reuse-snapshot.py public/data/manifest.json; then
+            if python scripts/can-reuse-snapshot.py public/data/manifest.json --wait-near-expiry; then
               echo "mode=idle" >> "$GITHUB_OUTPUT"
               exit 0
             fi
