@@ -71,5 +71,5 @@ test('redirects are rejected without sending provider credentials to another hos
   const res=await handle(request(query));
   assert.equal(res.status,502);
   assert.equal((await res.json()).code,'UPSTREAM_HTTP_ERROR');
-  assert.deepEqual(calls,[['ev.softm.net','manual'],['apis.data.go.kr','manual']]);
+  assert.deepEqual(calls,[['softm.github.io','manual'],['apis.data.go.kr','manual']]);
 });

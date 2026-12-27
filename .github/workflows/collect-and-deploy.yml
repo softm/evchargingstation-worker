@@ -1,0 +1,132 @@
+name: Collect and deploy EV data
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/collect-and-deploy.yml', 'server/**', 'scripts/**', 'data/fees.json']
+  workflow_dispatch:
+    inputs:
+      collection_mode:
+        description: Collection mode
+        type: choice
+        options: [auto, full, status, skip, import]
+        default: auto
+  schedule:
+    - cron: '3-59/5 * * * *'
+
+permissions:
+  contents: read
+concurrency:
+  group: ev-data-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || (vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != ''))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Restore previous data and KST budget
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            .cache/evchargingstation
+            public/data
+          key: ev-data-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ev-data-v2-
+      - name: Enforce a single collection owner
+        id: mode
+        env:
+          HANDOFF: ${{ vars.EV_COLLECTION_HANDOFF }}
+          MODE: ${{ inputs.collection_mode || 'auto' }}
+          EVENT: ${{ github.event_name }}
+          KEY_READY: ${{ secrets.DATA_GO_KR_SERVICE_KEY != '' }}
+        run: |
+          echo "Collector key configured: $KEY_READY"
+          if [ -z "$HANDOFF" ]; then
+            if [ "$EVENT" = push ]; then MODE=import; fi
+            if [ "$MODE" != import ]; then echo '::error::Handoff is not complete'; exit 1; fi
+          else
+            if [ "$MODE" = import ]; then echo '::error::Legacy imports are closed'; exit 1; fi
+            python -m scripts.seed_budget
+            if [ "$EVENT" = push ] && python scripts/can-reuse-snapshot.py public/data/manifest.json; then MODE=skip; fi
+            if [ "$MODE" != skip ] && [ "$KEY_READY" != true ]; then echo '::error::Missing collection key'; exit 1; fi
+          fi
+          mkdir -p public/data
+          if [ ! -s public/data/fees.json ]; then cp data/fees.json public/data/; fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+      - name: Import verified legacy data without upstream calls
+        if: steps.mode.outputs.mode == 'import'
+        run: node scripts/import-pages.mjs
+      - name: Collect official data
+        id: collect
+        if: steps.mode.outputs.mode != 'import' && steps.mode.outputs.mode != 'skip'
+        env:
+          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
+          REQUESTED_MODE: ${{ steps.mode.outputs.mode }}
+          MAX_API_CALLS_PER_RUN: ${{ vars.MAX_API_CALLS_PER_RUN || '100' }}
+          MAX_API_CALLS_PER_DAY: ${{ vars.MAX_API_CALLS_PER_DAY || '1000' }}
+        run: python scripts/collect.py --mode "$REQUESTED_MODE" --output public/data --state-dir .cache/evchargingstation 2> /tmp/ev-collection-error.json
+      - name: Record attempt without disclosing response bodies
+        if: always() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure')
+        env:
+          COLLECTION_OUTCOME: ${{ steps.collect.outcome }}
+        run: |
+          python -m scripts.record_collection_attempt
+          cat public/data/collection-attempt.json
+      - name: Refresh approved tariff catalog
+        if: steps.collect.outcome == 'success'
+        continue-on-error: true
+        env:
+          CHARGEINFO_REUSE_APPROVED: ${{ vars.CHARGEINFO_REUSE_APPROVED || 'false' }}
+        run: python scripts/collect_fees.py
+      - name: Save ledger even after a failed request
+        if: always() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure' || (success() && steps.mode.outputs.mode == 'import'))
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            .cache/evchargingstation
+            public/data
+          key: ev-data-v2-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Build and verify regions, search index and 256 registries
+        run: node scripts/build-pages.mjs
+      - uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          name: ev-data-${{ github.run_attempt }}
+          path: .pages
+          retention-days: 1
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/deploy-pages@v5.0.1
+        id: deployment
+        with:
+          artifact_name: ev-data-${{ github.run_attempt }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ev-data-${{ github.run_attempt }}
+          path: .cache/pages-artifact
+      - run: mkdir -p .pages && tar -xf .cache/pages-artifact/artifact.tar -C .pages
+      - run: node scripts/verify-pages.mjs

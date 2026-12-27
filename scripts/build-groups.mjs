@@ -1,3 +1,4 @@
+import { DATA_ROOT } from '../lib/data-root.js';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +28,7 @@ const {mapping,groups} = assign(snapshot.inventory,districts);
 const bytes = Buffer.from(JSON.stringify(mapping));
 const zip = gzipSync(bytes,{level:9});
 const meta = {
-  schemaVersion:1, source:'https://ev.softm.net/data/manifest.json',
+  schemaVersion:1, source:DATA_ROOT+'manifest.json',
   release:snapshot.release, inventoryUpdatedAt:snapshot.inventoryUpdatedAt, generatedAt:snapshot.generatedAt,
   regions:snapshot.regionCount, districts:snapshot.districts.size,
   stations:snapshot.inventory.size, chargers:snapshot.totalChargers,

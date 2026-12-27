@@ -20,3 +20,14 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts --no-fund --no-audit
       - run: npm run check
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests
+      - name: Check the public data build without a service key
+        if: github.event_name == 'pull_request'
+        env:
+          ACTIVE: ${{ vars.EV_COLLECTION_HANDOFF != '' }}
+        run: |
+          if [ "$ACTIVE" = true ]; then node scripts/import-pages.mjs --current; else node scripts/import-pages.mjs; fi
+          node scripts/build-pages.mjs

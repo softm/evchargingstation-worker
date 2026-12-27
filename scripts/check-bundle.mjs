@@ -20,10 +20,10 @@ const mf = new Miniflare(convertV4MiniflareOptions({
   compatibilityDate:'2026-10-01',modulesRoot:file('dist'),
   modules:[{type:'ESModule',path:index},{type:'Data',path:file('dist/'+moduleName)}],
   outboundService:async req=>{
-    if (req.url==='https://ev.softm.net/data/manifest.json') {
+    if (req.url==='https://softm.github.io/evchargingstation-worker/data/manifest.json') {
       return Response.json({schemaVersion:1,mode:'snapshot',totalStations:1,inventoryUpdatedAt:observed,statusCoverageAt:observed});
     }
-    if (req.url==='https://ev.softm.net/data/status-v1/'+shard(id)+'.json') return Response.json(inventory);
+    if (req.url==='https://softm.github.io/evchargingstation-worker/data/status-v1/'+shard(id)+'.json') return Response.json(inventory);
     unknown.push(req.url);
     return new Response(null,{status:403});
   }
