@@ -1,0 +1,17 @@
+name = "evchargingstation-collector"
+main = "collector.js"
+compatibility_date = "2026-10-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+EV_MINUTE_ENABLED = "false"
+EV_STATUS_DAY_BUDGET = "0"
+
+[triggers]
+crons = []
+
+[[rules]]
+type = "Data"
+globs = ["**/*.bin"]
+fallthrough = true

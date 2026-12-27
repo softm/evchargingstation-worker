@@ -1,3 +1,4 @@
+import {batchReader,diagnostics} from './lib/minute-store.js';
 import { DATA_ROOT as root } from './lib/data-root.js';
 import {createStatusService,StatusError} from './lib/status-service.js';
 import {createHandler} from './lib/http.js';
@@ -36,7 +37,8 @@ export function workerHandler(env,cache=edge,fetcher=fetch,groups){
     if(meta.mode!=='snapshot'||!meta.totalStations)throw new StatusError('INVENTORY_UNAVAILABLE',503);
     registry.total=meta.totalStations;registry.collectedAt=meta.inventoryUpdatedAt;
     const status=await service.health();
-    return {...status,platform:'cloudflare',statusCoverageAt:meta.statusCoverageAt};
+    const minute=env.EV_DB?await diagnostics(env.EV_DB).catch(()=>({fresh:false,error:'DB_UNAVAILABLE'})):null;
+    return {...status,minute,groupEnabled:!!batch,platform:'cloudflare',statusCoverageAt:meta.statusCoverageAt};
   };
   const station = async (id, region) => {
     // Keep the inventory and region check ahead of any mapping lookup.
@@ -44,5 +46,6 @@ export function workerHandler(env,cache=edge,fetcher=fetch,groups){
     const stationGroup = groups?.column(id);
     return stationGroup ? {...result, stationGroup} : result;
   };
-  return createHandler({station,health},origins);
+  const batch=env.EV_DB && groups && env.EV_GROUP_READS==='true' ? batchReader(env.EV_DB,groups,Date.now,env.EV_GENERATION) : null;
+  return createHandler({station,health,batch},origins);
 }

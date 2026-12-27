@@ -20,6 +20,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || (vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -44,6 +46,7 @@ jobs:
       - name: Enforce a single collection owner
         id: mode
         env:
+          OWNER: ${{ vars.EV_STATUS_OWNER }}
           HANDOFF: ${{ vars.EV_COLLECTION_HANDOFF }}
           MODE: ${{ inputs.collection_mode || 'auto' }}
           EVENT: ${{ github.event_name }}
@@ -56,6 +59,12 @@ jobs:
           else
             if [ "$MODE" = import ]; then echo '::error::Legacy imports are closed'; exit 1; fi
             python -m scripts.seed_budget
+            MODE="$(MODE="$MODE" python -m scripts.collection_owner)"
+            if [ "$MODE" = idle ]; then
+              echo "mode=idle" >> "$GITHUB_OUTPUT"
+              echo 'No collection due under the selected change-feed owner.'
+              exit 0
+            fi
             if [ "$EVENT" = push ] && python scripts/can-reuse-snapshot.py public/data/manifest.json; then MODE=skip; fi
             if [ "$MODE" != skip ] && [ "$KEY_READY" != true ]; then echo '::error::Missing collection key'; exit 1; fi
           fi
@@ -67,7 +76,7 @@ jobs:
         run: node scripts/import-pages.mjs
       - name: Collect official data
         id: collect
-        if: steps.mode.outputs.mode != 'import' && steps.mode.outputs.mode != 'skip'
+        if: contains(fromJSON('["auto","full","status"]'), steps.mode.outputs.mode)
         env:
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
           REQUESTED_MODE: ${{ steps.mode.outputs.mode }}
@@ -81,6 +90,13 @@ jobs:
         run: |
           python -m scripts.record_collection_attempt
           cat public/data/collection-attempt.json
+          python - <<'PYTHON'
+          import json, pathlib
+          f = pathlib.Path('.cache/evchargingstation/budget.json')
+          if f.exists():
+              d = json.loads(f.read_text())
+              print('KST ledger', d['date'], int(d['calls']))
+          PYTHON
       - name: Refresh approved tariff catalog
         if: steps.collect.outcome == 'success'
         continue-on-error: true
@@ -96,14 +112,35 @@ jobs:
             public/data
           key: ev-data-v2-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Build and verify regions, search index and 256 registries
+        if: steps.mode.outputs.mode != 'idle'
         run: node scripts/build-pages.mjs
+      - name: Rebuild and check the mapping against the immutable release
+        if: steps.mode.outputs.mode != 'idle'
+        run: |
+          npm run groups:build -- --from .pages/data
+          npm run groups:check -- --from .pages/data
+          node scripts/compile-groups.mjs
+          node scripts/prepare-base.mjs .pages/data
+          node scripts/build-pages.mjs
+      - name: Archive the validated mapping without secrets or the API ledger
+        if: steps.mode.outputs.mode != 'idle'
+        uses: actions/upload-artifact@v4
+        with:
+          name: station-map-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          path: |
+            data/district-groups.json
+            data/station-groups.json.gz
+            data/station-groups.meta.json
       - uses: actions/upload-pages-artifact@v5.0.0
+        if: steps.mode.outputs.mode != 'idle'
         with:
           name: ev-data-${{ github.run_attempt }}
           path: .pages
           retention-days: 1
   deploy:
     needs: build
+    if: needs.build.outputs.mode != 'idle'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
