@@ -11,7 +11,8 @@ on:
         options: [auto, full, status, skip, import]
         default: auto
   schedule:
-    - cron: '3-59/5 * * * *'
+    # Explicit 5-minute slots away from :00. Keep one scheduler and one owner.
+    - cron: '2,7,12,17,22,27,32,37,42,47,52,57 * * * *'
 
 permissions:
   contents: read
@@ -54,6 +55,24 @@ jobs:
           KEY_READY: ${{ secrets.DATA_GO_KR_SERVICE_KEY != '' }}
         run: |
           echo "Collector key configured: $KEY_READY"
+          echo "Trigger: $EVENT, owner: ${OWNER:-actions}, UTC start: $(date -u +%FT%TZ)"
+          if [ "$EVENT" = schedule ]; then
+            python - <<'PYTHON' || echo "::warning::Could not inspect previous coverage."
+          from datetime import datetime, timezone
+          from pathlib import Path
+          import json
+          f = Path('public/data/manifest.json')
+          if f.exists():
+              coverage = json.loads(f.read_text()).get('statusCoverageAt')
+              if coverage:
+                  seconds = (datetime.now(timezone.utc) - datetime.fromisoformat(coverage.replace('Z', '+00:00'))).total_seconds()
+                  print('Previous status age (s)', int(seconds))
+                  if seconds > 600:
+                      print('::warning::Status window expired before the scheduled job started. Auto recovery required.')
+          else:
+              print('::warning::No cached EV data for scheduled run.')
+          PYTHON
+          fi
           if [ -z "$HANDOFF" ]; then
             if [ "$EVENT" = push ]; then MODE=import; fi
             if [ "$MODE" != import ]; then echo '::error::Handoff is not complete'; exit 1; fi
