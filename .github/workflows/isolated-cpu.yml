@@ -1,0 +1,36 @@
+name: Isolated EV CPU measurement
+on:
+  push:
+    branches: ['test/ev-edge-cpu-1228']
+permissions:
+  contents: read
+concurrency:
+  group: ev-edge-cpu-sandbox
+  cancel-in-progress: false
+jobs:
+  measure:
+    if: github.repository == 'softm/evchargingstation-worker' && github.actor == 'softm'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24
+      - name: Compile an immutable public copy with no provider calls
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          node scripts/import-pages.mjs --current
+          node scripts/build-pages.mjs
+          npm run groups:build -- --from .pages/data
+          node scripts/compile-groups.mjs
+          node scripts/prepare-base.mjs .pages/data
+          node --check bench/edge.js
+      - name: Measure actual Worker CPU on an isolated test database
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: node bench/cloud.mjs
