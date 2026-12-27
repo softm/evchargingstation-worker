@@ -42,8 +42,13 @@ jobs:
                       time.sleep(30)
                       continue
                   newest=runs[0]
+                  if newest['conclusion']=='skipped':
+                      print('Collector intentionally paused.')
+                      break
                   if newest['conclusion'] not in ('success','cancelled'):
-                      raise SystemExit('Latest collection did not succeed. Stop before spending more calls.')
+                      if newest['event']!='workflow_dispatch' or len(runs)<2 or runs[1]['conclusion']!='success':
+                          raise SystemExit('Collector failed repeatedly. Stop before spending more calls.')
+                      print('One interrupted dispatch. Allow at most one recovery within the existing budget.')
                   if all(r['event']=='schedule' and r['conclusion']=='success' for r in runs[:3]) and len(runs)>=3 and time.time()-stamp(newest['created_at'])<600:
                       print('Three native schedules resumed. No fallback needed.')
                       break
@@ -52,8 +57,8 @@ jobs:
                   assert m.get('totalStations',0)>0 and m.get('mode')=='snapshot'
                   age=int(time.time()-stamp(m['statusCoverageAt']))
                   since=int(time.time()-max(last,stamp(newest['created_at'])))
-                  if age>=295 and since>=300:
-                      if newest['event']=='workflow_dispatch' and age>600 and len(runs)>=2 and runs[1]['event']=='workflow_dispatch':
+                  if age>300 and since>=300:
+                      if newest['event']=='workflow_dispatch' and newest['conclusion']=='success' and age>600 and len(runs)>=2 and runs[1]['event']=='workflow_dispatch' and runs[1]['conclusion']=='success':
                           raise SystemExit('Two dispatches without timely coverage. Stop for review.')
                       if json.loads(gh(path))['state']!='active':
                           raise SystemExit('The collector is no longer enabled.')
