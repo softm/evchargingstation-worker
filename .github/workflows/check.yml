@@ -33,8 +33,9 @@ jobs:
           node scripts/build-pages.mjs
           npm run groups:build -- --from .pages/data
           npm run groups:check -- --from .pages/data
-          npm run check
           node scripts/prepare-base.mjs .pages/data
+          npm run check
+          node scripts/compare-published.mjs .pages/data
           node scripts/replay-minute.mjs 1441
           node_modules/.bin/wrangler deploy --dry-run -c wrangler.collector.toml --outdir dist/collector
           node scripts/check-minute.mjs
