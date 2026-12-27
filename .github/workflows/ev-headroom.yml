@@ -56,8 +56,8 @@ jobs:
               reads+=sum.rowsRead;writes+=sum.rowsWritten;
             }
             // Reserve 100k cold 96-station reads at 43 rows each, plus a
-            // full simulated collector day. Report only whether each scenario fits.
-            const fits=(n)=>reads+128237+n*43<5000000&&writes+13008<100000;
+            // conservative collector reserve with up to 16 provider pages per minute.
+            const fits=(n)=>reads+180000+n*43<5000000&&writes+36000<100000;
             console.log('EV budget fit',begin.toISOString(),end.toISOString(), 'collector',fits(0),'50k requests',fits(50000),'100k requests',fits(100000));
           }
           NODE
