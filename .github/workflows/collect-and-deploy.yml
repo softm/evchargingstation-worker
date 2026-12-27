@@ -22,6 +22,7 @@ jobs:
   build:
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
+      receipt: ${{ steps.receipt.outcome }}
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || (vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -72,6 +73,9 @@ jobs:
           mkdir -p public/data
           if [ ! -s public/data/fees.json ]; then cp data/fees.json public/data/; fi
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+      - name: Install runtime dependencies for the Worker codec
+        if: steps.mode.outputs.mode != 'idle'
+        run: npm ci --omit=dev --ignore-scripts --no-fund --no-audit
       - name: Import verified legacy data without upstream calls
         if: steps.mode.outputs.mode == 'import'
         run: node scripts/import-pages.mjs
@@ -81,7 +85,7 @@ jobs:
         env:
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
           EV_STATUS_OWNER: ${{ vars.EV_STATUS_OWNER }}
-          EV_COMPARE_INPUT: ${{ github.event_name == 'schedule' }}
+          EV_COMPARE_INPUT: ${{ vars.EV_STATUS_OWNER != 'cron' }}
           REQUESTED_MODE: ${{ steps.mode.outputs.mode }}
           MAX_API_CALLS_PER_RUN: ${{ vars.MAX_API_CALLS_PER_RUN || '100' }}
           MAX_API_CALLS_PER_DAY: ${{ vars.MAX_API_CALLS_PER_DAY || '1000' }}
@@ -114,8 +118,9 @@ jobs:
             .cache/evchargingstation
             public/data
           key: ev-data-v2-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Record scheduled collection candidate
-        if: github.event_name == 'schedule' && steps.collect.outcome == 'success'
+      - name: Record real collection candidate with its original trigger
+        id: receipt
+        if: steps.collect.outcome == 'success' && vars.EV_STATUS_OWNER != 'cron'
         run: RECORD=true python -m scripts.collection_receipt
       - name: Build and verify regions, search index and 256 registries
         if: steps.mode.outputs.mode != 'idle'
@@ -129,13 +134,15 @@ jobs:
           node scripts/prepare-base.mjs .pages/data
           node scripts/build-pages.mjs
       - name: Compare the exact current batch without another API call
-        if: github.event_name == 'schedule' && steps.collect.outcome == 'success'
+        if: steps.collect.outcome == 'success' && vars.EV_STATUS_OWNER != 'cron'
         run: node scripts/compare-batch.mjs
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'schedule' && steps.collect.outcome == 'success'
+        if: steps.collect.outcome == 'success' && vars.EV_STATUS_OWNER != 'cron'
         with:
           name: ev-receipt-${{ github.run_attempt }}
           path: .cache/ev-candidate.json
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 3
       - name: Archive the validated mapping without secrets or the API ledger
         if: steps.mode.outputs.mode != 'idle'
@@ -184,18 +191,18 @@ jobs:
       - run: node scripts/verify-pages.mjs
 
       - uses: actions/download-artifact@v4
-        if: github.event_name == 'schedule' && (needs.build.outputs.mode == 'auto' || needs.build.outputs.mode == 'full')
+        if: needs.build.outputs.receipt == 'success'
         with:
           name: ev-receipt-${{ github.run_attempt }}
           path: .cache
       - uses: actions/cache/restore@v4
-        if: github.event_name == 'schedule'
+        if: needs.build.outputs.receipt == 'success'
         with:
           key: ev-receipts-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ev-receipts-v1-
           path: .cache/ev-receipts.json
       - name: Confirm the ledger only after verifying published files
-        if: github.event_name == 'schedule'
+        if: needs.build.outputs.receipt == 'success'
         run: |
           node --input-type=module <<'NODE'
           import {readFileSync,existsSync,writeFileSync} from 'node:fs';
@@ -206,15 +213,18 @@ jobs:
           const rows=existsSync(file)?read(file):[];
           const row=read('.cache/ev-candidate.json');
           assert.equal(row.run,process.env.GITHUB_RUN_ID);
+          assert.equal(row.event,process.env.GITHUB_EVENT_NAME);
           assert.equal(row.coverage,read('.pages/data/manifest.json').statusCoverageAt);
           assert(row.originCalls>0);
           row.published=true;
           row.comparisonSince=extendComparison(row,rows.at(-1));
           console.log(JSON.stringify(row));
+          const hours=row.comparisonSince?(Date.parse(row.coverage)-Date.parse(row.comparisonSince))/3600000:0;
+          console.log('Comparison duration (hours)',hours.toFixed(3));
           writeFileSync(file,JSON.stringify([...rows.filter(x=>x.run!==row.run),row].slice(-3)));
           NODE
       - uses: actions/cache/save@v4
-        if: github.event_name == 'schedule'
+        if: needs.build.outputs.receipt == 'success'
         with:
           key: ev-receipts-v1-${{ github.run_id }}-${{ github.run_attempt }}
           path: .cache/ev-receipts.json

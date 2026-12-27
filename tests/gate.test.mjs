@@ -46,3 +46,16 @@ test('comparison gate needs 24h of continuous real input, resets at gaps and dis
   assert.equal(extendComparison(rows.at(-1),rows[0]),rows.at(-1).coverage);
   assert.equal(extendComparison({...rows.at(-1),comparison:{ok:false}},rows.at(-2)),null);
 });
+test('merge comparisons start the clock but cannot replace any of the three scheduled confirmations',()=>{
+  const rows=[];
+  for(const [i,event] of ['push','schedule','schedule','schedule'].entries()){
+    const coverage=new Date(Date.UTC(2026,11,28,1,i*5)).toISOString();
+    const row={event,outcome:'success',published:true,day:'2026-12-28',run:String(i),originCalls:1,used:71+i,
+      comparison:{ok:true,coverage},coverage};
+    row.comparisonSince=extendComparison(row,rows.at(-1));rows.push(row);
+    assert.equal(row.comparisonSince,rows[0].coverage);
+  }
+  assert.throws(()=>verifyReceipts(rows.slice(0,3)));
+  verifyReceipts(rows);
+  assert.throws(()=>requireDay(rows));
+});
