@@ -1,0 +1,71 @@
+name: EV bounded five minute recovery
+on:
+  push:
+    branches: [fix/ev-bounded-recovery-1228]
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: ev-recovery-window
+  cancel-in-progress: false
+jobs:
+  watch:
+    if: github.repository == 'softm/evchargingstation-worker' && github.actor == 'softm' && vars.EV_COLLECTION_HANDOFF != '' && vars.PAUSE_EV_COLLECTION != 'true' && (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        segment: [1, 2, 3, 4, 5]
+    runs-on: ubuntu-latest
+    timeout-minutes: 310
+    steps:
+      - name: Dispatch only when the existing collector is idle and behind
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -u - <<'PY'
+          import os,json,datetime as dt,time,subprocess
+          from urllib.request import urlopen
+          repo=os.environ['GITHUB_REPOSITORY']
+          path='repos/'+repo+'/actions/workflows/collect-and-deploy.yml'
+          def gh(route,*args):
+              return subprocess.check_output(['gh','api',route,*args],timeout=35)
+          stamp=lambda s:dt.datetime.fromisoformat(s.replace('Z','+00:00')).timestamp()
+          started=stamp(json.loads(gh('repos/'+repo+'/actions/runs/'+os.environ['GITHUB_RUN_ID']))['created_at'])
+          end=min(time.time()+300*60,started+25*3600)
+          last=0
+          errors=0
+          while time.time()<end:
+              try:
+                  runs=json.loads(gh(path+'/runs?branch=main&per_page=12'))['workflow_runs']
+                  if not runs or any(x['status']!='completed' for x in runs):
+                      time.sleep(30)
+                      continue
+                  newest=runs[0]
+                  if newest['conclusion'] not in ('success','cancelled'):
+                      raise SystemExit('Latest collection did not succeed. Stop before spending more calls.')
+                  if all(r['event']=='schedule' and r['conclusion']=='success' for r in runs[:3]) and len(runs)>=3 and time.time()-stamp(newest['created_at'])<600:
+                      print('Three native schedules resumed. No fallback needed.')
+                      break
+                  with urlopen('https://softm.github.io/evchargingstation-worker/data/manifest.json?recovery='+str(int(time.time())),timeout=15) as r:
+                      m=json.load(r)
+                  assert m.get('totalStations',0)>0 and m.get('mode')=='snapshot'
+                  age=int(time.time()-stamp(m['statusCoverageAt']))
+                  since=int(time.time()-max(last,stamp(newest['created_at'])))
+                  if age>=295 and since>=300:
+                      if newest['event']=='workflow_dispatch' and age>600 and len(runs)>=2 and runs[1]['event']=='workflow_dispatch':
+                          raise SystemExit('Two dispatches without timely coverage. Stop for review.')
+                      if json.loads(gh(path))['state']!='active':
+                          raise SystemExit('The collector is no longer enabled.')
+                      if any(r['status']!='completed' for r in json.loads(gh(path+'/runs?branch=main&per_page=5'))['workflow_runs']):
+                          continue
+                      last=time.time()
+                      gh(path+'/dispatches','--method','POST','-f','ref=main','-f','inputs[collection_mode]=auto')
+                      print('Existing main collector requested as workflow_dispatch. Previous age',age)
+                  errors=0
+              except Exception as e:
+                  errors+=1
+                  print('Observation error',type(e).__name__)
+                  if errors>=4: raise SystemExit('Too many errors, stopping')
+              time.sleep(25)
+          PY
