@@ -124,3 +124,28 @@ test('rejects overlapping pages, strict generation mismatch and expired or block
   await assert.rejects(()=>read(['S01']),/GENERATION_MISMATCH/);
   assert.equal(parsePage(JSON.stringify({resultCode:'00',pageNo:2,totalCount:3,items:{item:row()}}),2,2,3).rows.length,1);
 });
+test('shared DELTA scan respects independent cursors, cached subsets and slot wrap',async()=>{
+  const {db,tick}=setup();
+  for(let n=1;n<=68;n++)await tick(n,[1,3,5,9,11,16,24,32].map(i=>row(i,epoch+n*60000,(i+n)%2?'3':'2')));
+  let scans=0;
+  const meter={prepare(sql){if(sql.includes("kind='DELTA'"))scans++;return db.prepare(sql)}};
+  const clock=()=>epoch+68*60000;
+  const read=batchReader(meter,groups,clock);
+  const ids=[1,3,5,9,11,16,24,32].map(tag);
+  const a=await read(ids);
+  assert.ok(scans<=3, 'scan shared windows once');
+  for(const s of a.stations){
+    const expected=await readGroup(db,groups.column(s.stationId),await head(db));
+    assert.deepEqual(s,expected.station(s.stationId));
+    assert.equal(s.chargers[0].status,Number(s.stationId.slice(1))%2?'3':'2');
+  }
+  const before=scans;
+  await read(ids.slice(1,4));
+  assert.equal(scans,before);
+  await read([ids[0],'S06','S07']);
+  assert.ok(scans>before);
+  db.sql.exec("DELETE FROM status_patch WHERE kind='DELTA' AND seq=64");
+  const empty=batchReader(db,groups,clock);
+  await assert.rejects(()=>empty(ids),/PATCH_GAP/);
+  assert.equal((await empty(['S01'])).stations.length,1);
+});
