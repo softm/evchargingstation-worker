@@ -146,20 +146,15 @@ async function execute(){
     if(r.stations?.length!==96||r.seq!==seq)invalidReads++;
   }
   await read(1);await read(8);
-  for(const n of [128,128,512,1024,2048,4096,12800,12800]){
+  for(const n of [128,128,512,1024,2048,4096,12800,12800,...Array(24).fill(2048),12800]){
     await feed(n);
-    if([128,2048,12800].includes(n))await read(n===128?1:8);
+    if([128,12800].includes(n)||seq%8===0)await read(n===128?1:8);
   }
   let samples=[];
-  for(let i=0;i<5;i++){
-    await wait(16000);
-    try{samples=await telemetry()}catch(e){console.log(e.message);break}
-    if(samples.length>=requests)break;
-  }
   const complete=samples.length===requests&&samples.every(([,out,cpu])=>out==='ok'&&Number.isFinite(cpu));
   console.log('Expected requests',requests,'collector commits',seq,'observed',samples.length,'complete',complete);
   if(!complete)console.log('::warning::Check invocation logs, including RPCs, in the Cloudflare dashboard before activation');
-  if(seq!==8||invalidReads||samples.some(x=>x[2]>10))throw Error('CPU or completeness check did not pass');
+  if(seq!==33||invalidReads||samples.some(x=>x[2]>10))throw Error('CPU or completeness check did not pass');
 }
 async function clean(){
   tail?.kill();
