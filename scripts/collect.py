@@ -45,11 +45,16 @@ def main() -> int:
             arguments.max_daily_calls if arguments.max_daily_calls is not None else positive_environment("MAX_API_CALLS_PER_DAY", 1000),
             ledger=arguments.state_dir / "budget.json",
         )
-        collector = Collector(
+        implementation = Collector
+        if os.environ.get("EV_COMPARE_INPUT") == "true":
+            from scripts.shadow import ComparisonCollector
+            implementation = ComparisonCollector
+        collector = implementation(
             OpenDataClient(service_key, budget=budget, page_size=arguments.page_size,
                            inventory_workers=arguments.inventory_workers, network_retry_timeout=60),
             output_dir=arguments.output, state_dir=arguments.state_dir,
             period=arguments.period,
+            catch_up_enabled=os.environ.get("EV_STATUS_OWNER") != "cron",
             inventory_refresh_seconds=positive_environment("INVENTORY_REFRESH_SECONDS", 86400),
             release_retention=positive_environment("RELEASE_RETENTION", 3),
         )

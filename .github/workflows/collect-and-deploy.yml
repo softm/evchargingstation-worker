@@ -80,6 +80,8 @@ jobs:
         if: contains(fromJSON('["auto","full","status"]'), steps.mode.outputs.mode)
         env:
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
+          EV_STATUS_OWNER: ${{ vars.EV_STATUS_OWNER }}
+          EV_COMPARE_INPUT: ${{ github.event_name == 'schedule' }}
           REQUESTED_MODE: ${{ steps.mode.outputs.mode }}
           MAX_API_CALLS_PER_RUN: ${{ vars.MAX_API_CALLS_PER_RUN || '100' }}
           MAX_API_CALLS_PER_DAY: ${{ vars.MAX_API_CALLS_PER_DAY || '1000' }}
@@ -115,12 +117,6 @@ jobs:
       - name: Record scheduled collection candidate
         if: github.event_name == 'schedule' && steps.collect.outcome == 'success'
         run: RECORD=true python -m scripts.collection_receipt
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'schedule' && steps.collect.outcome == 'success'
-        with:
-          name: ev-receipt-${{ github.run_attempt }}
-          path: .cache/ev-candidate.json
-          retention-days: 3
       - name: Build and verify regions, search index and 256 registries
         if: steps.mode.outputs.mode != 'idle'
         run: node scripts/build-pages.mjs
@@ -132,6 +128,15 @@ jobs:
           node scripts/compile-groups.mjs
           node scripts/prepare-base.mjs .pages/data
           node scripts/build-pages.mjs
+      - name: Compare the exact current batch without another API call
+        if: github.event_name == 'schedule' && steps.collect.outcome == 'success'
+        run: node scripts/compare-batch.mjs
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'schedule' && steps.collect.outcome == 'success'
+        with:
+          name: ev-receipt-${{ github.run_attempt }}
+          path: .cache/ev-candidate.json
+          retention-days: 3
       - name: Archive the validated mapping without secrets or the API ledger
         if: steps.mode.outputs.mode != 'idle'
         uses: actions/upload-artifact@v4
@@ -195,6 +200,7 @@ jobs:
           node --input-type=module <<'NODE'
           import {readFileSync,existsSync,writeFileSync} from 'node:fs';
           import assert from 'node:assert/strict';
+          import {extendComparison} from './scripts/gate.mjs';
           const read=file=>JSON.parse(readFileSync(file,'utf8'));
           const file='.cache/ev-receipts.json';
           const rows=existsSync(file)?read(file):[];
@@ -203,6 +209,7 @@ jobs:
           assert.equal(row.coverage,read('.pages/data/manifest.json').statusCoverageAt);
           assert(row.originCalls>0);
           row.published=true;
+          row.comparisonSince=extendComparison(row,rows.at(-1));
           console.log(JSON.stringify(row));
           writeFileSync(file,JSON.stringify([...rows.filter(x=>x.run!==row.run),row].slice(-3)));
           NODE

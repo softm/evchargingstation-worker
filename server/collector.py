@@ -218,6 +218,7 @@ class Collector:
         mode: str = "snapshot",
         period: int = 10,
         inventory_refresh_seconds: int = 86400,
+        catch_up_enabled: bool = True,
         release_retention: int = 3,
         clock: Callable[[], datetime] = utcnow,
     ):
@@ -232,6 +233,7 @@ class Collector:
         self.mode = mode
         self.period = period
         self.inventory_refresh_seconds = inventory_refresh_seconds
+        self.catch_up_enabled = catch_up_enabled
         self.release_retention = max(2, release_retention)
         self.clock = clock
 
@@ -414,7 +416,7 @@ class Collector:
                 # before Pages is built. Catch up once within the same budget.
                 pages = batch.pages
                 catch_up = None
-                if operation.startswith("full") and timedelta(minutes=2) <= batch.completed_at - batch.started_at < timedelta(minutes=self.period):
+                if self.catch_up_enabled and operation.startswith("full") and timedelta(minutes=2) <= batch.completed_at - batch.started_at < timedelta(minutes=self.period):
                     try:
                         state, delta = self._delta(state)
                         pages += delta.pages

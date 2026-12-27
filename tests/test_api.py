@@ -401,6 +401,13 @@ class CollectorTests(unittest.TestCase):
         self.client.add(delta)
         return self.collector.run("auto")
 
+    def test_cron_owner_skips_overlapping_actions_status_requests(self):
+        self.collector.catch_up_enabled = False
+        result = self.slow_inventory([row(stat="3")])
+        self.assertEqual((result["catchUp"], result["calls"]), (None, 1))
+        self.assertEqual(self.client.operations, [("getChargerInfo", {})])
+        self.assertEqual(self.manifest()["statusCoverageAt"], "2026-10-19T00:00:00Z")
+
     def test_full_catches_up_changes_before_publishing(self):
         result = self.slow_inventory([row(stat="3", statUpdDt="20261019090300")])
         self.assertEqual((result["catchUp"], result["calls"]), ("ok", 2))

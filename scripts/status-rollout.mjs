@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {setTimeout as wait} from 'node:timers/promises';
 import {gunzipSync} from 'node:zlib';
 import {connect,seed,cli,dbName} from './cloud.mjs';
-import {checkTransition,verifyReceipts} from './gate.mjs';
+import {checkTransition,requireDay} from './gate.mjs';
 const command=process.argv[2],env=process.env;
 assert(['dry','activate','observe','stop'].includes(command));
 const json=file=>JSON.parse(readFileSync(file,'utf8'));
@@ -20,7 +20,7 @@ const generation=meta.release;
 assert(/^\d{8}T\d{6}-[a-f0-9]{10}$/.test(generation));
 if(activate){
   checkTransition(env);
-  verifyReceipts(json('.cache/ev-receipts.json'));
+  requireDay(json('.cache/ev-receipts.json'));
   assert(env.DATA_GO_KR_SERVICE_KEY?.trim(),'Provider key missing');
 }
 const key=env.DATA_GO_KR_SERVICE_KEY;

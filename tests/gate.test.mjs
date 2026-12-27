@@ -21,3 +21,28 @@ test('three actual scheduled runs, KST rollover and ledger regression',()=>{
   }
   verifyReceipts([...runs.slice(0,2),{...runs[2],day:'2026-12-28',used:2,coverage:'2026-12-27T15:01:00Z'}]);
 });
+import {compare} from '../scripts/compare-batch.mjs';
+import {requireDay,extendComparison} from '../scripts/gate.mjs';
+test('identical input comparison detects state drift without contacting the provider',()=>{
+  const groups={column:()=> 'g01',accepts:()=>true};
+  const at='2026-12-27T15:00:00Z',before='2026-12-27T14:58:00Z';
+  const data={input:[{statId:'S1',chgerId:'01',stat:'3',statUpdDt:'20261228000000'}],coverage:at,completed:at,
+    before:[['S1','01','2',before,before]],expected:[['S1','01','3',at,at]]};
+  assert.equal(compare(data,groups).changes,1);
+  data.expected[0][2]='2';
+  assert.throws(()=>compare(data,groups));
+});
+test('comparison gate needs 24h of continuous real input, resets at gaps and disagreements',()=>{
+  const rows=[];
+  for(let i=0;i<=288;i++){
+    const coverage=new Date(Date.UTC(2026,11,27,15,i*5)).toISOString();
+    const item={event:'schedule',outcome:'success',published:true,day:coverage.slice(0,10),originCalls:1,
+      run:i,used:i+1,comparison:{ok:true,coverage},coverage};
+    item.comparisonSince=extendComparison(item,rows.at(-1));
+    rows.push(item);
+  }
+  assert.throws(()=>requireDay(rows.slice(0,-1)));
+  requireDay(rows);
+  assert.equal(extendComparison(rows.at(-1),rows[0]),rows.at(-1).coverage);
+  assert.equal(extendComparison({...rows.at(-1),comparison:{ok:false}},rows.at(-2)),null);
+});

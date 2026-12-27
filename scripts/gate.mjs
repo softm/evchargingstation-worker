@@ -32,3 +32,16 @@ export function verifyReceipts(receipts){
     prior=row;
   }
 }
+
+export function extendComparison(row,prior){
+  if(!row.comparison?.ok||row.comparison.coverage!==row.coverage)return null;
+  const gap=Date.parse(row.coverage)-Date.parse(prior?.coverage);
+  return prior?.comparisonSince && gap>0 && gap<=600000 ? prior.comparisonSince : row.coverage;
+}
+
+export function requireDay(rows){
+  verifyReceipts(rows);
+  const last=rows.at(-1);
+  assert(last.comparison?.ok&&Date.parse(last.coverage)-Date.parse(last.comparisonSince)>=86400000,
+    'A real day of same-input comparisons is still missing');
+}
