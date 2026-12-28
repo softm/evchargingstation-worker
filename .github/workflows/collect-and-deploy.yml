@@ -277,7 +277,7 @@ jobs:
           node --input-type=module <<'NODE'
           import {readFileSync,existsSync,writeFileSync} from 'node:fs';
           import assert from 'node:assert/strict';
-          import {extendComparison} from './scripts/gate.mjs';
+          import {extendComparison,retainReceipts} from './scripts/gate.mjs';
           const read=file=>JSON.parse(readFileSync(file,'utf8'));
           const file='.cache/ev-receipts.json';
           const rows=existsSync(file)?read(file):[];
@@ -291,7 +291,7 @@ jobs:
           console.log(JSON.stringify(row));
           const hours=row.comparisonSince?(Date.parse(row.coverage)-Date.parse(row.comparisonSince))/3600000:0;
           console.log('Comparison duration (hours)',hours.toFixed(3));
-          writeFileSync(file,JSON.stringify([...rows.filter(x=>x.run!==row.run),row].slice(-3)));
+          writeFileSync(file,JSON.stringify(retainReceipts(rows,row)));
           NODE
       - uses: actions/cache/save@v4
         if: needs.build.outputs.receipt == 'success'
