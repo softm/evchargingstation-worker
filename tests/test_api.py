@@ -68,6 +68,8 @@ class QueueOpener:
 
 
 class FakeClient:
+    page_size = 9999
+
     def __init__(self, clock):
         self.clock = clock
         self.budget = CallBudget(per_run=100, per_day=1000, clock=clock)
@@ -465,6 +467,47 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.manifest()["totalChargers"], 1)
         self.assertEqual(self.manifest()["statusCoverageAt"], "2026-10-19T00:05:00Z")
         self.assertEqual(self.region()["stations"][0]["chargers"][0]["statusChangedAt"], old_changed)
+
+    def test_repeated_expired_recovery_costs_zero_until_kst_reset(self):
+        self.clock.now = datetime(2026, 12, 28, 14, 40, tzinfo=timezone.utc)
+        rows = [row(station=f"ST{i:03d}") for i in range(11)]
+        self.full(rows)
+        self.clock.advance(601)
+        ledger = self.directory / "budget.json"
+        atomic_json(ledger, {"date": "2026-12-28", "calls": 999})
+        budget = CallBudget(ledger=ledger, clock=self.clock)
+        opener = QueueOpener([payload(rows[:10], 11), payload(rows[10:], 11, 2)])
+        self.collector.client = OpenDataClient("dummy", budget=budget, opener=opener,
+                                              page_size=10, clock=self.clock)
+        old_state = self.collector.state_path.read_bytes()
+        old_manifest = self.manifest()
+        for _ in range(2):
+            with self.assertRaises(CollectionError) as failure:
+                self.collector.run("auto")
+            self.assertEqual(failure.exception.code, "DAILY_BUDGET_EXCEEDED")
+            self.assertEqual((budget.used, opener.requests), (0, []))
+            self.assertEqual(read_json(ledger)["calls"], 999)
+            self.assertEqual(self.collector.state_path.read_bytes(), old_state)
+            self.assertEqual(self.manifest(), old_manifest)
+        self.clock.advance(600)
+        result = self.collector.run("auto")
+        self.assertEqual((result["operation"], result["calls"]), ("full", 2))
+        self.assertEqual(read_json(ledger), {"date": "2026-12-29", "calls": 2})
+
+    def test_recovery_preflight_charges_only_the_triggering_delta(self):
+        self.full([row(station=f"ST{i:03d}") for i in range(11)])
+        self.clock.advance(301)
+        self.client.page_size = 10
+        self.client.budget = CallBudget(per_day=2, clock=self.clock)
+        self.client.add([row(station="NEW")])
+        before = self.manifest()
+        with self.assertRaises(CollectionError) as failure:
+            self.collector.run("auto")
+        self.assertEqual(failure.exception.code, "DAILY_BUDGET_EXCEEDED")
+        self.assertEqual(self.client.budget.used, 1)
+        self.assertEqual(self.client.operations[-1][0], "getChargerStatus")
+        self.assertEqual(self.manifest(), before)
+        self.assertTrue(read_json(self.collector.state_path)["needsFullRefresh"])
 
     def test_gap_over_ten_minutes_recovers_from_full_inventory(self):
         self.full()
