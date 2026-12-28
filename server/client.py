@@ -241,18 +241,28 @@ class CallBudget:
             pass
         raise CollectionError("INVALID_LEDGER", "호출 원장을 확인할 수 없어 수집을 중지했습니다.")
 
+    def _check_remaining(self, needed: int) -> tuple[str, int]:
+        # Caller holds the same lock as consume. A check never reserves calls.
+        if self.used + needed > self.per_run:
+            raise CollectionError("RUN_BUDGET_EXCEEDED", "남은 실행 예산으로 요청을 완료할 수 없습니다.")
+        day = self.clock().astimezone(KST).date().isoformat()
+        used = self._used_today(day)
+        if self._memory.get("date") == day and used < self._memory["calls"]:
+            raise CollectionError("INVALID_LEDGER", "당일 호출 누계가 감소하여 수집을 중지했습니다.")
+        if used + needed > self.per_day:
+            raise CollectionError("DAILY_BUDGET_EXCEEDED", "남은 일일 예산으로 요청을 완료할 수 없습니다.")
+        return day, used
+
+    def check_pages(self, remaining: int) -> None:
+        # Fail before starting an impossible batch. Retries still pay individually.
+        with self._lock:
+            self._check_remaining(remaining)
+
     def consume(self, operation: str = "other", *, retry: bool = False) -> None:
         # A full inventory requests at most a few pages concurrently. Protect
         # the per-run budget AND the on-disk KST ledger under the same lock.
         with self._lock:
-            if self.used >= self.per_run:
-                raise CollectionError("RUN_BUDGET_EXCEEDED", "이번 수집의 API 호출 예산을 모두 사용했습니다.")
-            day = self.clock().astimezone(KST).date().isoformat()
-            used = self._used_today(day)
-            if self._memory.get("date") == day and used < self._memory["calls"]:
-                raise CollectionError("INVALID_LEDGER", "당일 호출 누계가 감소하여 수집을 중지했습니다.")
-            if used >= self.per_day:
-                raise CollectionError("DAILY_BUDGET_EXCEEDED", "오늘 설정한 API 호출 예산을 모두 사용했습니다.")
+            day, used = self._check_remaining(1)
             updated = {"date": day, "calls": used + 1}
             if self.ledger:
                 atomic_json(self.ledger, updated)
@@ -318,7 +328,10 @@ class OpenDataClient:
         # Leave time for a new runner to cover the original checkpoint even
         # after three timeouts. Full inventory uses its own timeout policy.
         bounded = operation == "getChargerStatus" and self.status_page_size and self.network_retry_timeout
-        timeout = min(20, self.timeout) if bounded else self.timeout
+        # Give the largest first page 30s instead of 20s, borrowing 10s
+        # from the last, smaller retry. Keep the production 80s timeout sum.
+        large_first = bounded and page_no == 1 and self.page_size >= 7500 and self.retries == 2
+        timeout = min(30 if large_first else 20, self.timeout) if bounded else self.timeout
         for attempt in range(self.retries + 1):
             self.budget.consume(operation, retry=attempt > 0)
             try:
@@ -363,6 +376,8 @@ class OpenDataClient:
                     self.page_size = 5000 if self.page_size > 5000 else max(2500, self.page_size // 2)
                     query["numOfRows"] = self.page_size
                     request = Request(f"{API_BASE}/{operation}?{urlencode(query)}", headers=dict(request.header_items()))
+            if large_first and attempt == 1:
+                timeout = min(20, timeout)
             self.sleeper(min(2 ** attempt, 4))
         raise AssertionError("unreachable")
 
@@ -389,6 +404,7 @@ class OpenDataClient:
             return [{**item, "_observedAt": observed} for item in page.items]
 
         if expected_pages > 1:
+            self.budget.check_pages(expected_pages - 1)
             # Only the inventory is parallelized. The rolling 10-minute state
             # window is still fetched sequentially to preserve its semantics.
             with ThreadPoolExecutor(max_workers=self.inventory_workers) as pool:
@@ -434,6 +450,8 @@ class OpenDataClient:
             expected_rows = min(self.page_size, remaining)
             if len(page.items) != expected_rows:
                 raise CollectionError("INCOMPLETE_PAGE", "공공데이터 페이지의 실제 항목 수가 전체 건수와 맞지 않습니다.")
+            if page_no == 1 and maximum_total > self.page_size:
+                self.budget.check_pages((maximum_total - 1) // self.page_size)
             for item in page.items:
                 result.append({**item, "_observedAt": observed_at})
             if page_no * self.page_size >= maximum_total:
