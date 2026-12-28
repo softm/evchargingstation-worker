@@ -17,9 +17,9 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None):
     try:
         stamp = dt.datetime.fromisoformat(failed_at)
         if stamp.tzinfo is not None and 0 <= current - stamp.timestamp() <= PERIOD:
-            failed = int(stamp.timestamp())
+            failed = stamp.timestamp()
             if not prior_failure:
-                return failed + 60
+                return int(failed) + 60
             # Rejoin the second five-minute slot with a minute to finish the
             # delta. Even the dispatch (target minus LEAD) is past minute 8,
             # so another failure cannot reuse this window for the same snapshot.
@@ -27,7 +27,10 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None):
             if base.tzinfo is not None:
                 covered = int(base.timestamp())
                 target = covered + 2 * PERIOD - 60
-                if covered + PERIOD <= failed and current <= target - 60:
+                # Eligibility is measured when the request failed. Ledger
+                # persistence and checkout may use the remaining lead time,
+                # but must not push dispatch past its original deadline.
+                if covered + PERIOD <= failed <= target - 60 and current <= target - LEAD:
                     return target
     except (TypeError, ValueError, OverflowError, OSError):
         pass

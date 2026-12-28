@@ -68,9 +68,31 @@ class SuccessorTests(unittest.TestCase):
     def test_invalid_or_late_checkpoint_keeps_normal_outage_interval(self):
         for age,stamp in [(456,None),(456,'invalid'),(456,'2026-01-01T00:00:00'),
                           (456,'2026-01-01T00:08:00Z'),(456,'2026-01-01T00:03:00Z'),
-                          (481,'2026-01-01T00:00:00Z'),(610,'2026-01-01T00:00:00Z')]:
+                          (516,'2026-01-01T00:00:00Z'),(610,'2026-01-01T00:00:00Z')]:
             self.assertEqual(self.exercise(age=age,retry=True,prior_failure=True,
                 failed_at='2026-01-01T00:07:18Z',retry_coverage=stamp)[2],[275])
+
+    def test_setup_after_second_failure_does_not_consume_retry_eligibility(self):
+        # Run 224: coverage 06:13:15, network failure 06:21:00, setup 06:21:33.
+        opts=dict(retry=True,prior_failure=True,retry_coverage='2026-01-01T00:00:00Z',
+                  failed_at='2026-01-01T00:07:45.063185Z')
+        status,calls,wait=self.exercise(age=498,**opts)
+        self.assertEqual((status,len(calls),wait),('requested',1,[17]))
+        self.assertIn('inputs[due_epoch]=1767226140', calls[0])
+        self.assertEqual(self.exercise(age=498,other='queued',**opts),('another run pending',[],[17]))
+        self.assertFalse(self.exercise(age=498,active=False,**opts)[1])
+
+    def test_failure_and_dispatch_deadlines_are_independent(self):
+        opts=dict(retry=True,prior_failure=True,retry_coverage='2026-01-01T00:00:00Z',
+                  failed_at='2026-01-01T00:08:00Z')
+        self.assertEqual(self.exercise(age=481,**opts)[2],[34])
+        self.assertEqual(self.exercise(age=515,**opts)[2],[])
+        self.assertEqual(self.exercise(age=516,**opts)[2],[275])
+        for stamp in ('2026-01-01T00:08:00.000001Z','2026-01-01T00:08:01Z',
+                      '2026-01-01T00:04:59.999999Z'):
+            opts.update(failed_at=stamp)
+            self.assertEqual(self.exercise(age=498,**opts)[2],[275])
+
     def test_only_status_attempts_export_an_aware_checkpoint(self):
         with TemporaryDirectory() as directory:
             root=Path(directory)
