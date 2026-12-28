@@ -18,10 +18,21 @@ export function checkTransition(env){
   return budget;
 }
 
-export function verifyReceipts(receipts){
+// Keep the existing cache array readable. Only the latest publication is
+// needed for comparison continuity, even if it came from a dispatch.
+const scheduled = rows => rows.filter(row=>row.event==='schedule').slice(-3);
+
+export function retainReceipts(rows,row){
+  const recent=scheduled([...rows.filter(x=>x.run!==row.run),row]);
+  return row.event==='schedule' ? recent : [...recent,row];
+}
+
+export function verifyReceipts(rows){
+  const receipts=scheduled(rows);
   assert(receipts.length>=3,'Three completed scheduled collections are required');
   let prior;
-  for(const row of receipts.slice(-3)){
+  assert.equal(new Set(receipts.map(row=>row.run)).size,3,'Duplicate scheduled run');
+  for(const row of receipts){
     assert(row.event==='schedule'&&row.outcome==='success'&&row.published===true&&row.originCalls>0&&
       Number.isSafeInteger(row.used)&&row.used>=row.originCalls&&/^\d{4}-\d{2}-\d{2}$/.test(row.day)&&
       Number.isFinite(Date.parse(row.coverage)),'Missing published scheduled collection');
