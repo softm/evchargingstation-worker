@@ -39,6 +39,7 @@ jobs:
       coverage: ${{ steps.clock.outputs.coverage }}
       retry: ${{ steps.transient.outputs.retry }}
       failed_at: ${{ steps.transient.outputs.failed_at }}
+      retry_coverage: ${{ steps.collect.outputs.retry_coverage }}
       primary_calls: ${{ steps.primary.outputs.calls }}
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || (vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != ''))
     runs-on: ubuntu-latest
@@ -245,7 +246,7 @@ jobs:
               if stamp:
                   print('coverage='+datetime.fromisoformat(stamp.replace('Z','+00:00')).isoformat())
           PYTHON
-      - name: Allow one accelerated retry, then retain the regular interval on transport failures
+      - name: Mark transport failures for recovery after saving the ledger
         id: transient
         if: failure() && steps.collect.outcome == 'failure' && steps.mode.outputs.mode == 'auto' && steps.attempt.outcome == 'success' && steps.saved.outcome == 'success'
         run: |
@@ -417,6 +418,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NETWORK_RETRY: ${{ needs.build.outputs.retry }}
           FAILED_AT: ${{ needs.build.outputs.failed_at }}
+          RETRY_COVERAGE: ${{ needs.build.outputs.retry_coverage }}
           PRIOR_FAILURE: ${{ inputs.network_retry }}
           COVERAGE: ${{ needs.build.outputs.coverage }}
         run: python scripts/next_collection.py
