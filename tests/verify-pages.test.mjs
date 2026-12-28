@@ -56,3 +56,39 @@ test('late files share the same time limit', async () => {
   await assert.rejects(verifyPages(f.options), /fees.json/);
   assert.ok(f.elapsed() <= 150000);
 });
+
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {verifyPublication} from '../scripts/verify-pages.mjs';
+
+test('only publication lag signals a normal successor while still failing verification', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ev-verify-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const output = join(dir, 'out');
+  const expected = {...JSON.parse(current), schemaVersion:1, mode:'snapshot',
+    statusCoverageAt:'2026-12-28T02:35:00Z', totalStations:10};
+  const stale = {...expected, ...JSON.parse(old), statusCoverageAt:'2026-12-28T02:30:00Z'};
+  for (const [name, remote] of [
+    ['lag', stale], ['rollback', stale], ['malformed', {}],
+    ['same', {...expected, totalStations:12}], ['future', {...stale, generatedAt:'2026-12-28T03:00:00Z'}],
+    ['coverage', {...stale, statusCoverageAt:expected.statusCoverageAt}], ['cors', stale],
+    ['registry', stale], ['recovered', stale]
+  ]) {
+    await writeFile(output, '');
+    const f = fixture((path, time, calls) => {
+      if (name === 'cors') return new Response(JSON.stringify(remote));
+      if (name === 'registry' && path === 'status-v1/ff.json') return 'corrupt';
+      if (path !== 'manifest.json') return;
+      if (name === 'registry' || (name === 'rollback' && calls.length === 1) ||
+          (name === 'recovered' && time > 0)) return JSON.stringify(expected);
+      return JSON.stringify(remote);
+    });
+    const read = f.options.read;
+    f.options.read = path => path === 'manifest.json' ? Buffer.from(JSON.stringify(expected)) : read(path);
+    const result = verifyPublication(f.options, output);
+    if (name === 'recovered') assert.equal(await result, expected.generatedAt);
+    else await assert.rejects(result, /Different data|HTTP or CORS/);
+    assert.equal(await readFile(output, 'utf8'), name === 'lag' ? 'stale_pages=true\n' : '', name);
+  }
+});

@@ -310,6 +310,8 @@ jobs:
           path: cadence-summary.json
           retention-days: 7
   deploy:
+    outputs:
+      stale_pages: ${{ steps.verify.outputs.stale_pages }}
     needs: build
     if: needs.build.outputs.mode != 'idle'
     runs-on: ubuntu-latest
@@ -337,7 +339,8 @@ jobs:
           name: ev-data-${{ github.run_attempt }}
           path: .cache/pages-artifact
       - run: mkdir -p .pages && tar -xf .cache/pages-artifact/artifact.tar -C .pages
-      - run: node scripts/verify-pages.mjs
+      - id: verify
+        run: node scripts/verify-pages.mjs
 
       - uses: actions/download-artifact@v4
         if: needs.build.outputs.receipt == 'success'
@@ -380,11 +383,13 @@ jobs:
 
   next-collection:
     needs: [build, deploy]
-    # No long-lived recovery workflow. Stop on pause, handoff, non-transport failure or cancellation.
+    # A stale public manifest still fails verification and blocks the receipt.
+    # Only an older first manifest may continue at the normal coverage checkpoint.
     if: >-
       always() && !cancelled() && github.repository == 'softm/evchargingstation-worker' &&
       github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
       ((needs.build.outputs.coverage != '' && needs.build.result == 'success' && (needs.deploy.result == 'success' ||
+        (needs.deploy.result == 'failure' && needs.deploy.outputs.stale_pages == 'true' && needs.build.outputs.receipt == 'success') ||
         (needs.deploy.result == 'skipped' && needs.build.outputs.mode == 'idle'))) ||
         (needs.build.result == 'failure' && needs.build.outputs.retry == 'true')) &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
