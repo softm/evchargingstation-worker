@@ -13,21 +13,30 @@ WORKFLOW = 'repos/'+REPO+'/actions/workflows/collect-and-deploy.yml'
 def gh(*args):
     return subprocess.check_output(['gh','api',*args],timeout=25)
 
-def retry_due(current, failed_at, prior_failure):
-    if prior_failure:
-        return current + PERIOD
-    # Count ledger persistence and runner setup toward the first retry only.
+def retry_due(current, failed_at, prior_failure, retry_coverage=None):
     try:
         stamp = dt.datetime.fromisoformat(failed_at)
         if stamp.tzinfo is not None and 0 <= current - stamp.timestamp() <= PERIOD:
-            return int(stamp.timestamp()) + 60
+            failed = int(stamp.timestamp())
+            if not prior_failure:
+                return failed + 60
+            # Rejoin the second five-minute slot with a minute to finish the
+            # delta. Even the dispatch (target minus LEAD) is past minute 8,
+            # so another failure cannot reuse this window for the same snapshot.
+            base = dt.datetime.fromisoformat(retry_coverage)
+            if base.tzinfo is not None:
+                covered = int(base.timestamp())
+                target = covered + 2 * PERIOD - 60
+                if covered + PERIOD <= failed and current <= target - 60:
+                    return target
     except (TypeError, ValueError, OverflowError, OSError):
         pass
-    return current + 60
+    return current + (PERIOD if prior_failure else 60)
 
-def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False, prior_failure=False, failed_at=None):
+def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False,
+              prior_failure=False, failed_at=None, retry_coverage=None):
     if retry:
-        due=retry_due(int(now()), failed_at, prior_failure)
+        due=retry_due(int(now()), failed_at, prior_failure, retry_coverage)
     else:
         stamp=dt.datetime.fromisoformat(coverage.replace('Z','+00:00'))
         if stamp.tzinfo is None or stamp.timestamp()>now()+5:
@@ -55,7 +64,9 @@ def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=F
 if __name__=='__main__':
     if os.environ['GITHUB_REPOSITORY']!=REPO or os.environ['GITHUB_REF']!='refs/heads/main':
         raise SystemExit('Wrong deployment target')
-    print('Successor:',successor(os.environ['COVERAGE'],int(os.environ['GITHUB_RUN_ID']),
-                                 retry=os.environ.get('NETWORK_RETRY')=='true',
+    print('Successor:',successor(
+        os.environ['COVERAGE'],int(os.environ['GITHUB_RUN_ID']),
+        retry=os.environ.get('NETWORK_RETRY')=='true',
         prior_failure=os.environ.get('PRIOR_FAILURE')=='true',
-        failed_at=os.environ.get('FAILED_AT')))
+        failed_at=os.environ.get('FAILED_AT'),
+        retry_coverage=os.environ.get('RETRY_COVERAGE')))

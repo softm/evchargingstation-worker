@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -15,6 +16,21 @@ sys.path.insert(0, str(REPOSITORY))
 from server.client import CallBudget, CollectionError, OpenDataClient, atomic_json
 from server.collector import Collector, empty_manifest
 from server.http_server import positive_environment
+
+
+def export_status_checkpoint(output, attempts, destination):
+    """Pass the unchanged status checkpoint only for a status-only failure."""
+    if not destination or set(attempts) != {"getChargerStatus"}:
+        return
+    try:
+        manifest = json.loads((output / "manifest.json").read_text())
+        stamp = datetime.fromisoformat(manifest["statusCoverageAt"])
+        if stamp.tzinfo is not None:
+            with open(destination, "a", encoding="utf-8") as stream:
+                print("retry_coverage=" + stamp.isoformat(), file=stream)
+    except (OSError, ValueError, TypeError, KeyError):
+        # Missing checkpoint retains the ordinary backoff and original error.
+        return
 
 
 def main() -> int:
@@ -62,6 +78,10 @@ def main() -> int:
         )
         try:
             result = collector.run(arguments.mode)
+        except CollectionError as error:
+            if error.code == "NETWORK_ERROR" and arguments.mode == "auto":
+                export_status_checkpoint(arguments.output, budget.attempts, os.environ.get("GITHUB_OUTPUT"))
+            raise
         finally:
             # Separate HTTP retries from accepted pages and wider coverage queries.
             if os.environ.get("GITHUB_ACTIONS") == "true":
