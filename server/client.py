@@ -12,12 +12,12 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from http.client import HTTPException
+from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import unquote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPSHandler, Request, build_opener, urlopen
 from xml.etree import ElementTree
 
 
@@ -272,6 +272,33 @@ class CallBudget:
             self.retries += int(retry)
 
 
+STATUS_CONNECT_SECONDS = 8
+
+
+class _StatusConnectTimeout(TimeoutError):
+    """Connection setup expired before the API request could be sent."""
+
+
+class _StatusConnection(HTTPSConnection):
+    def connect(self):
+        # Reserve time for a fresh runner before the 10-minute checkpoint expires.
+        # Keep the provider's existing, longer wait for headers and body.
+        read_timeout = self.timeout
+        self.timeout = min(STATUS_CONNECT_SECONDS, read_timeout)
+        try:
+            super().connect()
+        except TimeoutError:
+            raise _StatusConnectTimeout() from None
+        finally:
+            self.timeout = read_timeout
+        self.sock.settimeout(read_timeout)
+
+
+class _StatusHTTPSHandler(HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_StatusConnection, req, context=self._context)
+
+
 class OpenDataClient:
     def __init__(
         self,
@@ -328,14 +355,20 @@ class OpenDataClient:
         # Leave time for a new runner to cover the original checkpoint even
         # after three timeouts. Full inventory uses its own timeout policy.
         bounded = operation == "getChargerStatus" and self.status_page_size and self.network_retry_timeout
+        opener = self.opener
+        if bounded and page_no == 1 and opener is urlopen:
+            opener = build_opener(_StatusHTTPSHandler()).open
         # Give the largest first page 30s instead of 20s, borrowing 10s
         # from the last, smaller retry. Keep the production 80s timeout sum.
         large_first = bounded and page_no == 1 and self.page_size >= 7500 and self.retries == 2
         timeout = min(30 if large_first else 20, self.timeout) if bounded else self.timeout
         for attempt in range(self.retries + 1):
             self.budget.consume(operation, retry=attempt > 0)
+            stage = "request"
+            started = time.monotonic()
             try:
-                with self.opener(request, timeout=timeout) as response:
+                with opener(request, timeout=timeout) as response:
+                    stage = "body"
                     payload = response.read(MAX_RESPONSE_BYTES + 1)
                 return parse_response(payload)
             except HTTPError as error:
@@ -359,8 +392,12 @@ class OpenDataClient:
                 if os.environ.get("EV_COMPARE_INPUT") == "true":
                     reason = getattr(exc, "reason", exc)
                     category = "timeout" if isinstance(reason, TimeoutError) else "transport"
+                    if isinstance(reason, _StatusConnectTimeout):
+                        stage = "connect"
+                        timeout = min(timeout, STATUS_CONNECT_SECONDS)
                     print("EV network", operation, "page", page_no, "attempt", attempt+1,
-                          "window", parameters.get("period", 0), "rows", self.page_size, "seconds", timeout, category, flush=True)
+                          "window", parameters.get("period", 0), "rows", self.page_size, "seconds", timeout,
+                          category, "stage", stage, "elapsed", round(time.monotonic() - started, 2), flush=True)
                 failure = CollectionError("NETWORK_ERROR", "공공데이터 서버 연결 또는 응답 수신에 실패했습니다.", retryable=True)
             except CollectionError as error:
                 failure = error

@@ -105,3 +105,78 @@ class CollectionRecovery(unittest.TestCase):
                                 network_retry_timeout=60, sleeper=lambda _: None)
         batch = client.fetch_all("getChargerStatus", period=7)
         self.assertEqual((batch.pages, client.budget.used, client.budget.retries), (1, 1, 0))
+
+
+class StatusConnectionTests(unittest.TestCase):
+    def test_connection_timeout_does_not_shorten_response_wait(self):
+        from server.client import _StatusConnection
+        from unittest.mock import patch
+
+        for read_timeout, connect_timeout in ((30, 8), (20, 8), (4, 4)):
+            conn = _StatusConnection("example.invalid", timeout=read_timeout)
+            sock = Mock()
+
+            def connect():
+                self.assertEqual(conn.timeout, connect_timeout)
+                conn.sock = sock
+
+            with patch("http.client.HTTPSConnection.connect", side_effect=connect):
+                conn.connect()
+            self.assertEqual(conn.timeout, read_timeout)
+            sock.settimeout.assert_called_once_with(read_timeout)
+
+    def test_only_the_first_status_page_uses_the_short_connect_timeout(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        from urllib.request import build_opener, ProxyHandler
+
+        for operation, page, expected in (("getChargerStatus", 1, [8, 8, 8]),
+                                          ("getChargerStatus", 2, [20, 30, 30]),
+                                          ("getChargerInfo", 1, [30, 60, 60])):
+            timeouts = []
+
+            def offline(conn):
+                timeouts.append(conn.timeout)
+                raise TimeoutError("test-private-value")
+
+            client = OpenDataClient("test-private-key", status_page_size=7500,
+                                    network_retry_timeout=60, sleeper=lambda _: None)
+            log = io.StringIO()
+            with patch.dict(os.environ, {"EV_COMPARE_INPUT": "true"}, clear=True), \
+                    patch("server.client.API_BASE", "https://example.invalid"), \
+                    patch("urllib.request._opener", build_opener(ProxyHandler({}))), \
+                    patch("socket.create_connection", side_effect=AssertionError("unexpected network")), \
+                    patch("http.client.HTTPSConnection.connect", offline), redirect_stdout(log):
+                with self.assertRaises(CollectionError) as failure:
+                    client._page(operation, page, {})
+            self.assertEqual(timeouts, expected)
+            self.assertEqual(failure.exception.code, "NETWORK_ERROR")
+            self.assertEqual((client.budget.used, client.budget.retries), (3, 2))
+            self.assertNotIn("test-private", log.getvalue())
+            self.assertNotIn("serviceKey", log.getvalue())
+            self.assertEqual(log.getvalue().count("stage connect"), 3 if expected[0] == 8 else 0)
+
+    def test_body_timeout_is_distinct_and_does_not_leak_payload(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        class Interrupted(io.BytesIO):
+            def read(self, *args):
+                raise TimeoutError("test-private-body")
+
+        opener = Mock(side_effect=[TimeoutError("test-private-request"), Interrupted(),
+                                   io.BytesIO(b'{"resultCode":"00","pageNo":1,"totalCount":0,"items":{"item":[]}}')])
+        client = OpenDataClient("test-private-key", status_page_size=7500, opener=opener,
+                                network_retry_timeout=60, sleeper=lambda _: None)
+        log = io.StringIO()
+        with patch.dict(os.environ, {"EV_COMPARE_INPUT": "true"}), redirect_stdout(log):
+            batch = client.fetch_all("getChargerStatus", period=7)
+        self.assertEqual((batch.pages, client.budget.used, client.budget.retries), (1, 3, 2))
+        self.assertIn("stage request", log.getvalue())
+        self.assertIn("stage body", log.getvalue())
+        self.assertNotIn("test-private", log.getvalue())
