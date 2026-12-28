@@ -41,3 +41,18 @@ class ReferenceTest(unittest.TestCase):
             damaged = compare_reference(Path(tmp), snapshot, [feed.fetch_all('getChargerStatus', 2)], base)
             self.assertEqual(damaged, dict(compared=1, different=1))
             self.assertEqual(snapshot['rows'][record_key(initial)]['stat'], '2')
+
+    def test_moving_total_never_publishes_and_keeps_original_diagnosis(self):
+        start = datetime(2026, 12, 28, tzinfo=timezone.utc)
+
+        class Moving:
+            def fetch_all(self, operation, period):
+                return Batch([], start, start, 1, 2)
+
+        with TemporaryDirectory() as tmp:
+            report = trial(Moving(), Path(tmp), {}, 'moving', iso(start-timedelta(seconds=1)),
+                           slots=1, clock=lambda: 0, now=lambda: start, sleep=lambda _: None)
+            self.assertFalse(report['complete'])
+            self.assertFalse(report['replayed'])
+            self.assertEqual(report['samples'][0]['error'], 'PAGE_MISMATCH')
+            self.assertFalse((Path(tmp)/'60.json').exists())

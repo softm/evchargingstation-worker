@@ -67,6 +67,7 @@ jobs:
           HANDOFF: ${{ vars.EV_COLLECTION_HANDOFF }}
           MODE: ${{ inputs.collection_mode || 'auto' }}
           EVENT: ${{ github.event_name }}
+          COMPARE_PUSH: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[ev-cadence]') }}
           DUE_EPOCH: ${{ inputs.due_epoch }}
           KEY_READY: ${{ secrets.DATA_GO_KR_SERVICE_KEY != '' }}
         run: |
@@ -115,7 +116,11 @@ jobs:
               echo 'No collection due under the selected change-feed owner.'
               exit 0
             fi
-            if [ "$EVENT" = push ] && python scripts/can-reuse-snapshot.py public/data/manifest.json; then MODE=skip; fi
+            if [ "$COMPARE_PUSH" = true ] && [ "${OWNER:-actions}" = actions ] && [ "${{ vars.PAUSE_EV_COLLECTION != 'true' }}" = true ]; then
+              # Same checkpoint guard as scheduled runs. At the five-minute boundary
+              # use a fresh publication instead of a stale multi-page trial baseline.
+              if python scripts/can-reuse-snapshot.py public/data/manifest.json --wait-near-expiry; then MODE=skip; fi
+            elif [ "$EVENT" = push ] && python scripts/can-reuse-snapshot.py public/data/manifest.json; then MODE=skip; fi
             if [ "$MODE" != skip ] && [ "$KEY_READY" != true ]; then echo '::error::Missing collection key'; exit 1; fi
           fi
           mkdir -p public/data

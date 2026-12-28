@@ -182,6 +182,10 @@ def trial(client, folder, base, generation, coverage, *, snapshot=None, slots=5,
             if hasattr(client, 'page_seconds') and 'period' in sample:
                 sample['pageSeconds'] = client.page_seconds
             print('EV sample', json.dumps(sample), flush=True)
+    if any(not idx['deltas'] for idx in indices.values()):
+        # Preserve the failing sample codes instead of masking them as a replay failure.
+        report.update(replayed=False, complete=False)
+        return report
     for n in states:
         idx = folder / f'{n}.json'
         require(idx.exists(), 'REPLAY_FAILED')
@@ -224,7 +228,7 @@ def main():
     require(0 <= spent < limit and daily > limit, 'NO_HEADROOM')
     budget = CallBudget(per_run=min(15, limit-spent), per_day=daily-limit, ledger=ledger)
     client = TimedClient(os.environ['DATA_GO_KR_SERVICE_KEY'], budget=budget,
-                            page_size=7500, retries=0, timeout=18)
+                            page_size=9999, retries=0, timeout=18)
     snapshot = json.loads((cache/'state.json').read_bytes())
     require(snapshot.get('schemaVersion') == 1 and snapshot.get('rows')
             and not snapshot.get('needsFullRefresh'), 'BASE_REQUIRED')
