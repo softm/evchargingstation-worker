@@ -91,3 +91,18 @@ test('every published station has the identical g01..g32 value in the Worker bun
   assert.equal(counts.size,32);
   for(const item of meta.groups) assert.equal(counts.get(item.group),item.stations);
 });
+
+test('single-pass lookup checks operator and charger independently for each station',async()=>{
+  const {chargerIndex}=await import('../lib/charger-index.js');
+  const mapping=stationGroups(Uint8Array.of(1,65,1,66,32).buffer);
+  const meta=new TextEncoder().encode(JSON.stringify({generation:'r',patterns:[['AA','01'],['BB','02']]}));
+  const bytes=new Uint8Array(12+meta.length),v=new DataView(bytes.buffer);
+  v.setUint32(0,2);v.setUint32(8,1);bytes.set(meta,12);
+  const index=chargerIndex(mapping,bytes.buffer);
+  assert.equal(index.validatedColumn('A','01','AA'),'g01');
+  assert.equal(index.validatedColumn('B','02','BB'),'g32');
+  for(const args of [['A','AA'],['B','01'],['A','01','BB'],['C','01']]){
+    assert.equal(index.validatedColumn(...args),null);
+    assert.equal(index.accepts(...args),false);
+  }
+});

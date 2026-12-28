@@ -44,5 +44,13 @@ for (const id of keys) {
 }
 const folder = new URL('../.compiled/',import.meta.url);
 await mkdir(folder,{recursive:true});
-await writeFile(new URL('station-groups.bin',folder),data);
-console.log('Verified',keys.length,'station IDs in',GROUP_COUNT,'groups. Bundled index:',data.length,'bytes');
+let combined=data;
+const header=Buffer.from(meta.release+'\n');
+const ranges=await readFile(new URL('ranges.bin',folder)).catch(e=>{if(e.code!=='ENOENT')throw e});
+if(ranges&&ranges.subarray(0,header.length).equals(header)){
+  assertLength(ranges.length===header.length+6*keys.length);
+  combined=Buffer.concat([Buffer.from([0]),header,data,ranges.subarray(header.length)]);
+}
+function assertLength(ok){if(!ok)throw Error('Invalid range size')}
+await writeFile(new URL('station-groups.bin',folder),combined);
+console.log('Verified',keys.length,'station IDs in',GROUP_COUNT,'groups. Bundled index:',combined.length,'bytes');

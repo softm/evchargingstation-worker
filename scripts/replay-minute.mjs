@@ -1,3 +1,4 @@
+import {pageWidth,replayParts} from './replay-parts.mjs';
 // Offline time-compressed replay. Never contacts the provider or a remote D1.
 import {localDb} from '../tests/support/local-db.mjs';
 import {readFileSync} from 'node:fs';
@@ -38,12 +39,11 @@ for(let n=1;n<=count;n++){
     return {...station,stat,statUpdDt:stamp};
   });
   const pages=[];
-  for(let i=0;i<rows.length;i+=9999)pages.push(JSON.stringify({resultCode:'00',totalCount:rows.length,pageNo:pages.length+1,items:{item:rows.slice(i,i+9999)}}));
+  for(let i=0;i<rows.length;i+=pageWidth)pages.push(JSON.stringify({resultCode:'00',totalCount:rows.length,pageNo:pages.length+1,items:{item:rows.slice(i,i+pageWidth)}}));
   const go=performance.now(),before=process.cpuUsage();
-  const out=await collectMinute({db,groups,serviceKey:'offline',limit:5000,scheduledTime:clock,now:()=>clock,fetcher:async url=>{
-    assert.equal(url.searchParams.get('period'),'2');
-    return new Response(pages[Number(url.searchParams.get('pageNo'))-1]);
-  }});
+  const out=await collectMinute({db,groups,serviceKey:'offline',limit:5000,scheduledTime:clock,now:()=>clock,
+    partition:replayParts(db,groups,pages)});
+  assert.equal(out.period,2);
   const dt=process.cpuUsage(before);cpu.push((dt.user+dt.system)/1000);times.push(performance.now()-go);
   assert.equal(out.seq,n);
   assert.equal(out.changes,rows.length);
