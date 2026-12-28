@@ -95,3 +95,42 @@ class CadenceTest(TestCase):
         self.assertEqual(r['samples'][1]['error'], 'SLOT_MISSED')
         self.assertEqual(r['samples'][2]['offset'], 60)
         self.assertFalse(r['complete'])
+
+    def test_replayed_state_matches_production_collector(self):
+        from server.collector import Collector, record_key
+
+        def sample(a, b):
+            return [{**row('2', 0), **b, 'statId': 'B', 'busiId': 'op'},
+                    {**row('2', 0), 'busiId': 'op', **a}]
+
+        start = sample({}, {})
+        self.base = project(start)
+        events = [(1, sample(row('2', 1), {})),
+                  (1, sample(row('3', 10), row('2', 8))),
+                  (1, sample(row('3', 10), row('2', 8))),
+                  (1, sample(row('2', 30), row('3', 25))),
+                  (1, sample(row('2', 30), row('3', 25)))]
+        report = self.simulate(events)
+        self.assertTrue(report['complete'])
+        self.assertEqual(report['pairs'][0]['confirmedEarlier'], 2)
+        self.assertEqual(report['pairs'][0]['earlierStatusChanges'], 1)
+        for cadence in (30, 60):
+            client = Sim(events[::cadence//30])
+            reference = Collector(client, output_dir=self.path, state_dir=self.path,
+                                  clock=client.now)
+            snapshot = dict(rows={record_key(x): x for x in start},
+                            statusCoverageAt=iso(client.start-timedelta(seconds=5)))
+            for client.t in range(0, 121, cadence):
+                snapshot, _ = reference._delta(snapshot)
+            index = json.loads((self.path / f'{cadence}.json').read_text())
+            self.assertEqual(replay(self.path, index), project(snapshot['rows'].values()))
+
+    def test_identity_conflict_and_changed_generation(self):
+        old = project([{**row('2', 0), 'busiId': 'A'}])
+        with self.assertRaisesRegex(CollectionError, 'ID_COLLISION'):
+            delta(old, project([{**row('3', 1), 'busiId': 'B'}]))
+        self.simulate([(1, []), (1, []), (1, [])])
+        index = json.loads((self.path / '60.json').read_text())
+        index['generation'] = 'another'
+        with self.assertRaisesRegex(CollectionError, 'BAD_BASE'):
+            replay(self.path, index)
