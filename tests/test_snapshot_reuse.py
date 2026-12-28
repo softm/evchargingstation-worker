@@ -11,6 +11,24 @@ spec.loader.exec_module(module)
 
 
 class SnapshotReuseTest(unittest.TestCase):
+    def test_active_push_yields_only_near_valid_checkpoint(self):
+        from datetime import timedelta
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'manifest.json'
+            shard = Path(d) / '11.json'
+            shard.write_text('{}')
+            now = datetime(2026, 12, 29, tzinfo=timezone.utc)
+            self.assertEqual(module.push_mode(path, now), 'auto')
+            for age, expected in [(-1,'auto'), (0,'skip'), (209,'skip'), (210,'idle'),
+                                  (295,'idle'), (300,'idle'), (301,'auto'), (601,'auto')]:
+                path.write_text(json.dumps(dict(generatedAt=now.isoformat(),totalStations=1,
+                    statusCoverageAt=(now-timedelta(seconds=age)).isoformat(),regions=[dict(path='11.json')])))
+                self.assertEqual(module.push_mode(path, now), expected)
+                if age == 295:
+                    shard.unlink()
+                    self.assertEqual(module.push_mode(path, now), 'auto')
+                    shard.write_text('{}')
+
     def test_push_reuses_only_recent_existing_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

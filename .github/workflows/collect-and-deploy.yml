@@ -70,6 +70,7 @@ jobs:
           MODE: ${{ inputs.collection_mode || 'auto' }}
           EVENT: ${{ github.event_name }}
           COMPARE_PUSH: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[ev-cadence]') }}
+          CAN_DEFER_PUSH: ${{ github.event_name == 'push' && github.repository == 'softm/evchargingstation-worker' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.PAUSE_EV_COLLECTION != 'true' }}
           DUE_EPOCH: ${{ inputs.due_epoch }}
           KEY_READY: ${{ secrets.DATA_GO_KR_SERVICE_KEY != '' }}
         run: |
@@ -122,6 +123,13 @@ jobs:
               # Same checkpoint guard as scheduled runs. At the five-minute boundary
               # use a fresh publication instead of a stale multi-page trial baseline.
               if python scripts/can-reuse-snapshot.py public/data/manifest.json --wait-near-expiry; then MODE=skip; fi
+            elif [ "$CAN_DEFER_PUSH" = true ] && [ "$MODE" = auto ] && [ "$KEY_READY" = true ] && [ "${OWNER:-actions}" = actions ]; then
+              MODE="$(python scripts/can-reuse-snapshot.py public/data/manifest.json --push-mode)"
+              if [ "$MODE" = idle ]; then
+                echo "mode=idle" >> "$GITHUB_OUTPUT"
+                echo 'Deferring publication to the imminent collection checkpoint.'
+                exit 0
+              fi
             elif [ "$EVENT" = push ] && python scripts/can-reuse-snapshot.py public/data/manifest.json; then MODE=skip; fi
             if [ "$MODE" != skip ] && [ "$KEY_READY" != true ]; then echo '::error::Missing collection key'; exit 1; fi
           fi
