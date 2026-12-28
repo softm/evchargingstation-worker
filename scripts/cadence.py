@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from server.client import CallBudget, CollectionError, OpenDataClient, atomic_json, iso, utcnow
-from server.collector import parse_iso, record_key, text, timestamp
+from server.collector import Collector, parse_iso, record_key, text, timestamp
 from server.http_server import positive_environment
 
 
@@ -94,7 +94,34 @@ def advance(folder, index, state, changes, coverage):
     return updated, entry['bytes']
 
 
-def trial(client, folder, base, generation, coverage, *, slots=5, now=utcnow,
+class RecordedInput:
+    """Replay one observed batch, without access to the API or its key."""
+    def __init__(self, batch):
+        self.batch = batch
+
+    def fetch_all(self, operation, **params):
+        require(operation == 'getChargerStatus', 'BAD_OPERATION')
+        return self.batch
+
+
+def compare_reference(folder, snapshot, batches, restored):
+    # Untouched keys must still equal the original BASE (also checked by replay).
+    # Give the production merger only the relevant inventory, never write its output.
+    keys = {record_key(row) for batch in batches for row in batch.items}
+    state = dict(statusCoverageAt=snapshot['statusCoverageAt'],
+                 rows={key: snapshot['rows'][key] for key in keys})
+    for batch in batches:
+        reference = Collector(RecordedInput(batch), output_dir=folder, state_dir=folder)
+        state, _ = reference._delta(state)
+    differences = 0
+    for key, row in state['rows'].items():
+        expected = [timestamp(row.get('statUpdDt')) or '', text(row.get('stat')) or '0',
+                    text(row.get('busiId'))]
+        differences += restored.get(key) != expected
+    return dict(compared=len(keys), different=differences)
+
+
+def trial(client, folder, base, generation, coverage, *, snapshot=None, slots=5, now=utcnow,
           clock=time.monotonic, sleep=time.sleep):
     # Compare identical even samples. An extra odd sample is visible only to the 30 s reader.
     initial = save(folder, 'base.json.gz', dict(generation=generation, coverage=coverage, rows=base))
@@ -102,6 +129,7 @@ def trial(client, folder, base, generation, coverage, *, slots=5, now=utcnow,
     indices = {n: dict(generation=generation, base=initial, cadence=n, coverage=coverage,
                        deltas=[]) for n in states}
     report = dict(baseRows=len(base), baseBytes=initial['bytes'], samples=[], pairs=[])
+    accepted = {30: [], 60: []}
     anchor = clock()
     middle = None
     for i in range(slots):
@@ -130,6 +158,9 @@ def trial(client, folder, base, generation, coverage, *, slots=5, now=utcnow,
                 changed = sum(states[n][k][1] != v[1] for k, v in changes[n].items())
                 indices[n], size = advance(folder, indices[n], states[n], changes[n], sample['at'])
                 sample[str(n)] = dict(delta=len(changes[n]), statusChanges=changed, bytes=size)
+            if snapshot is not None:
+                for n in active:
+                    accepted[n].append(batch)
             finished = clock()
             sample.update(readySeconds=round(finished-started, 3), ok=True)
             if i % 2:
@@ -153,9 +184,16 @@ def trial(client, folder, base, generation, coverage, *, slots=5, now=utcnow,
             print('EV sample', json.dumps(sample), flush=True)
     for n in states:
         idx = folder / f'{n}.json'
-        require(idx.exists() and replay(folder, json.loads(idx.read_text())) == states[n], 'REPLAY_FAILED')
+        require(idx.exists(), 'REPLAY_FAILED')
+        restored = replay(folder, json.loads(idx.read_text()))
+        require(restored == states[n], 'REPLAY_FAILED')
+        if snapshot is not None:
+            check = compare_reference(folder, snapshot, accepted[n], restored)
+            report.setdefault('reference', {})[str(n)] = check
+        del restored
     report['replayed'] = True
-    report['complete'] = (len(report['pairs']) == slots//2 and len(report['samples']) == slots
+    report['complete'] = (all(c['different'] == 0 for c in report.get('reference', {}).values())
+                          and len(report['pairs']) == slots//2 and len(report['samples']) == slots
                           and all(s.get('ok') and s['readySeconds'] < 30
                                   and not s.get('differentAtBoundary') for s in report['samples']))
     return report
@@ -194,10 +232,9 @@ def main():
     coverage = snapshot['statusCoverageAt']
     base = {k: [timestamp(r.get('statUpdDt')) or '', text(r.get('stat')) or '0', text(r.get('busiId'))]
             for k,r in snapshot['rows'].items() if text(r.get('delYn')).upper() != 'Y'}
-    del snapshot
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            report = trial(client, Path(tmp), base, generation, coverage)
+            report = trial(client, Path(tmp), base, generation, coverage, snapshot=snapshot)
         report['calls'] = budget.used
         print('EV cadence result', json.dumps(report), flush=True)
         atomic_json(Path('cadence-summary.json'), report)
