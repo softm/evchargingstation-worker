@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import Mock
 from urllib.error import HTTPError
 
-from server.client import OpenDataClient, CollectionError
+from server.client import OpenDataClient, CollectionError, CallBudget
 
 
 class CollectionRecovery(unittest.TestCase):
@@ -24,7 +24,7 @@ class CollectionRecovery(unittest.TestCase):
                               network_retry_timeout=60, sleeper=lambda _: None)
         with self.assertRaises(CollectionError):
             client.fetch_all("getChargerStatus",period=7)
-        self.assertEqual([c.kwargs["timeout"] for c in opener.call_args_list],[20,30,30])
+        self.assertEqual([c.kwargs["timeout"] for c in opener.call_args_list],[30,30,20])
         self.assertEqual(client.page_size,9999)
 
     def test_no_retry_for_forbidden(self):
@@ -57,3 +57,51 @@ class CollectionRecovery(unittest.TestCase):
             self.assertEqual([int(q["pageNo"][0]) for q in qs],[1,fail_at,2,1])
             self.assertEqual(budget.consume.call_count,4)
             self.assertEqual(client.page_size,9999)
+
+    def test_cannot_afford_remaining_pages(self):
+        import io, json
+        for operation, workers in (("getChargerInfo", 3), ("getChargerInfo", 1),
+                                   ("getChargerStatus", 1)):
+            for run, day, code in ((2, 10, "RUN_BUDGET_EXCEEDED"),
+                                   (10, 2, "DAILY_BUDGET_EXCEEDED")):
+                with self.subTest(operation=operation, workers=workers, code=code):
+                    budget = CallBudget(per_run=run, per_day=day)
+                    page = dict(resultCode="00", pageNo=1, totalCount=21,
+                                items=dict(item=[{"statId":"ST01","chgerId":"01"}]*10))
+                    opener = Mock(return_value=io.BytesIO(json.dumps(page).encode()))
+                    client = OpenDataClient("test", budget=budget, opener=opener,
+                                            page_size=10, inventory_workers=workers)
+                    with self.assertRaises(CollectionError) as failure:
+                        client.fetch_all(operation)
+                    self.assertEqual(failure.exception.code, code)
+                    self.assertEqual((opener.call_count, budget.used), (1, 1))
+                    self.assertEqual(budget.attempts, {operation: 1})
+
+    def test_preflight_accounts_for_prior_calls_without_charging_twice(self):
+        budget = CallBudget(per_run=100, per_day=1000)
+        for i in range(954):
+            if i % 100 == 0:
+                budget.reset_run()
+            budget.consume()
+        budget.reset_run()
+        budget.consume("getChargerInfo")
+        with self.assertRaises(CollectionError) as failure:
+            budget.check_pages(53)
+        self.assertEqual(failure.exception.code, "DAILY_BUDGET_EXCEEDED")
+        budget.check_pages(45)
+        for _ in range(45):
+            budget.consume("getChargerInfo")
+        self.assertEqual(budget.used, 46)
+        with self.assertRaises(CollectionError):
+            budget.consume()
+
+    def test_slow_first_page_completes_with_one_attempt(self):
+        import io
+        def respond(request, timeout):
+            if timeout < 25:
+                raise TimeoutError()
+            return io.BytesIO(b'{"resultCode":"00","pageNo":1,"totalCount":0,"items":{"item":[]}}')
+        client = OpenDataClient("test", opener=respond, status_page_size=7500,
+                                network_retry_timeout=60, sleeper=lambda _: None)
+        batch = client.fetch_all("getChargerStatus", period=7)
+        self.assertEqual((batch.pages, client.budget.used, client.budget.retries), (1, 1, 0))
