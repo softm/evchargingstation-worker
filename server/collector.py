@@ -425,13 +425,15 @@ class Collector:
                     except CollectionError as error:
                         if error.code not in {"NEW_CHARGER", "ID_COLLISION", "STATUS_GAP"}:
                             raise
-                        state, batch = self._full()
                         operation = "full-recovery"
+                        state, batch = self._full()
                 # A long inventory scan can spend most of the freshness window
                 # before Pages is built. Catch up once within the same budget.
                 pages = batch.pages
                 catch_up = None
-                if self.catch_up_enabled and operation.startswith("full") and timedelta(minutes=2) <= batch.completed_at - batch.started_at < timedelta(minutes=self.period):
+                if (self.catch_up_enabled and operation.startswith("full")
+                        and (self.adaptive_period or batch.completed_at - batch.started_at >= timedelta(minutes=2))
+                        and batch.completed_at - batch.started_at < timedelta(minutes=self.period)):
                     try:
                         state, delta = self._delta(state)
                         pages += delta.pages
@@ -443,8 +445,12 @@ class Collector:
                         if error.code in {"NEW_CHARGER", "ID_COLLISION", "STATUS_GAP"}:
                             state["needsFullRefresh"] = True
                 manifest = self._publish(state)
-            except (CollectionError, OSError):
-                if previous:
+            except (CollectionError, OSError) as exc:
+                # A failed transport has not touched the previous snapshot. The
+                # next run must still check its age and discard incomplete pages.
+                transient = (operation == "status" and isinstance(exc, CollectionError)
+                             and exc.code == "NETWORK_ERROR")
+                if previous and not transient:
                     # No public files or coverage timestamp change on failure.
                     atomic_json(self.state_path, {**previous, "needsFullRefresh": True})
                 raise

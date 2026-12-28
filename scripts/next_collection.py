@@ -13,9 +13,9 @@ WORKFLOW = 'repos/'+REPO+'/actions/workflows/collect-and-deploy.yml'
 def gh(*args):
     return subprocess.check_output(['gh','api',*args],timeout=25)
 
-def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False):
+def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False, prior_failure=False):
     if retry:
-        due=int(now())+60
+        due=int(now())+(PERIOD if prior_failure else 60)
     else:
         stamp=dt.datetime.fromisoformat(coverage.replace('Z','+00:00'))
         if stamp.tzinfo is None or stamp.timestamp()>now()+5:
@@ -44,4 +44,5 @@ if __name__=='__main__':
     if os.environ['GITHUB_REPOSITORY']!=REPO or os.environ['GITHUB_REF']!='refs/heads/main':
         raise SystemExit('Wrong deployment target')
     print('Successor:',successor(os.environ['COVERAGE'],int(os.environ['GITHUB_RUN_ID']),
-                                 retry=os.environ.get('NETWORK_RETRY')=='true'))
+                                 retry=os.environ.get('NETWORK_RETRY')=='true',
+                                 prior_failure=os.environ.get('PRIOR_FAILURE')=='true'))

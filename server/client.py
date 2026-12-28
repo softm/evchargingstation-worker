@@ -295,7 +295,10 @@ class OpenDataClient:
             **{key: value for key, value in parameters.items() if value is not None and value != ""},
         }
         request = Request(f"{API_BASE}/{operation}?{urlencode(query)}", headers={"Accept": "application/json, application/xml", "User-Agent": "evchargingstation/1.0"})
-        timeout = self.timeout
+        # Leave time for a new runner to cover the original checkpoint even
+        # after three timeouts. Full inventory uses its own timeout policy.
+        bounded = operation == "getChargerStatus" and self.status_page_size and self.network_retry_timeout
+        timeout = min(20, self.timeout) if bounded else self.timeout
         for attempt in range(self.retries + 1):
             self.budget.consume()
             try:
@@ -333,7 +336,7 @@ class OpenDataClient:
             # Local to this page, including when inventory workers run in parallel.
             timeout = self.timeout
             if failure.code == "NETWORK_ERROR" and self.network_retry_timeout:
-                timeout = self.network_retry_timeout
+                timeout = min(30, self.network_retry_timeout) if bounded else self.network_retry_timeout
                 # No response accepted yet. A smaller page is safe only on the
                 # first request of this isolated batch, never after page 1.
                 if operation == "getChargerStatus" and page_no == 1 and self.status_page_size and self.page_size > 2500:
