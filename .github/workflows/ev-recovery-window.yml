@@ -43,7 +43,9 @@ jobs:
               jobs=json.loads(gh(base+'runs/'+str(run['id'])+'/jobs?filter=latest&per_page=20'))['jobs']
               deploy=next((j for j in jobs if j['name']=='deploy' and j['conclusion']=='success'),None)
               if not deploy: return None
-              data=gh(base+'jobs/'+str(deploy['id'])+'/logs').decode('utf-8-sig','replace')
+              # The raw Actions log contains runner colours. Capture it in a pipe
+              # only. Never echo log contents or render control characters.
+              data=gh(base+'jobs/'+str(deploy['id'])+'/logs','--allow-escape-sequences').decode('utf-8-sig','replace')
               for line in reversed(data.splitlines()):
                   start=line.find('{"day":')
                   if start<0: continue
@@ -56,7 +58,7 @@ jobs:
                       if not stamp(run['created_at'])-60<=when<=time.time()+15:
                           raise SystemExit('Unexpected published timestamp')
                       proof_cache[key]=when
-                      print('Validated existing publication',run['id'],run['event'],row['coverage'])
+                      print('Validated publication',int(run['id']),int(when))
                       return when
               return None
           def checkpoint(runs,public):
