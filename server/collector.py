@@ -245,7 +245,12 @@ class Collector:
             return {}
         return state
 
-    def _full(self) -> tuple[dict[str, Any], Batch]:
+    def _full(self, previous_count: int) -> tuple[dict[str, Any], Batch]:
+        # After a gap, size the recovery from the last validated inventory.
+        # This estimate never charges the ledger or replaces the live page checks.
+        if previous_count:
+            size = self.client.page_size
+            self.client.budget.check_pages((previous_count + size - 1) // size)
         # No region filter: accept current, legacy and future upstream region codes.
         batch = self.client.fetch_all("getChargerInfo")
         if not batch.items:
@@ -418,7 +423,7 @@ class Collector:
             operation = "full" if full else "status"
             try:
                 if full:
-                    state, batch = self._full()
+                    state, batch = self._full(len(previous.get("rows", {})))
                 else:
                     try:
                         state, batch = self._delta(previous)
@@ -426,7 +431,7 @@ class Collector:
                         if error.code not in {"NEW_CHARGER", "ID_COLLISION", "STATUS_GAP"}:
                             raise
                         operation = "full-recovery"
-                        state, batch = self._full()
+                        state, batch = self._full(len(previous.get("rows", {})))
                 # A long inventory scan can spend most of the freshness window
                 # before Pages is built. Catch up once within the same budget.
                 pages = batch.pages
@@ -451,7 +456,11 @@ class Collector:
                 # next run must still check its age and discard incomplete pages.
                 transient = (operation == "status" and isinstance(exc, CollectionError)
                              and exc.code == "NETWORK_ERROR")
-                if previous and not transient:
+                # A rejected preflight made no request and has no partial state.
+                preflight = (isinstance(exc, CollectionError) and
+                             exc.code in {"DAILY_BUDGET_EXCEEDED", "RUN_BUDGET_EXCEEDED"} and
+                             self.client.budget.used == 0)
+                if previous and not transient and not preflight:
                     # No public files or coverage timestamp change on failure.
                     atomic_json(self.state_path, {**previous, "needsFullRefresh": True})
                 raise
