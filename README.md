@@ -5,6 +5,8 @@
 
 운영 Worker 이름은 `evchargingstation-status`입니다. 공공데이터 인증키는 Worker Secret으로 관리하며 저장소에 넣지 않습니다.
 
+[Worker 매분 수집·BASE/DELTA·복구 설계](WORKER-MINUTE.md) · [GitHub Actions 30초·1분 비교 결과](ACTIONS-CADENCE.md)
+
 ## 전국 수집과 GitHub Pages
 
 [데이터 목록](https://softm.github.io/evchargingstation-worker/data/manifest.json) · [수집 현황](https://ev.softm.net/data-status.html) · [실행 내역](https://github.com/softm/evchargingstation-worker/actions/workflows/collect-and-deploy.yml)
