@@ -5,6 +5,14 @@ on:
     paths: ['.github/workflows/collect-and-deploy.yml', 'server/**', 'scripts/**', 'data/fees.json']
   workflow_dispatch:
     inputs:
+      network_retry:
+        description: One follow-up after exhausted transient network retries
+        type: boolean
+        default: false
+      due_epoch:
+        description: Optional five minute checkpoint set by the previous publication
+        type: string
+        required: false
       collection_mode:
         description: Collection mode
         type: choice
@@ -24,6 +32,8 @@ jobs:
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
       receipt: ${{ steps.receipt.outcome }}
+      coverage: ${{ steps.clock.outputs.coverage }}
+      retry: ${{ steps.transient.outputs.retry }}
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || (vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -52,10 +62,14 @@ jobs:
           HANDOFF: ${{ vars.EV_COLLECTION_HANDOFF }}
           MODE: ${{ inputs.collection_mode || 'auto' }}
           EVENT: ${{ github.event_name }}
+          DUE_EPOCH: ${{ inputs.due_epoch }}
           KEY_READY: ${{ secrets.DATA_GO_KR_SERVICE_KEY != '' }}
         run: |
           echo "Collector key configured: $KEY_READY"
           echo "Trigger: $EVENT, owner: ${OWNER:-actions}, UTC start: $(date -u +%FT%TZ)"
+          if [ "$EVENT" = workflow_dispatch ] && [ "$GITHUB_ACTOR" = 'github-actions[bot]' ] && [[ "$DUE_EPOCH" =~ ^[0-9]{10}$ ]]; then
+            echo "Previous run requested checkpoint $DUE_EPOCH"
+          fi
           if [ "$EVENT" = schedule ]; then
             python - <<'PYTHON' || echo "::warning::Could not inspect previous coverage."
           from datetime import datetime, timezone
@@ -73,8 +87,8 @@ jobs:
               print('::warning::No cached EV data for scheduled run.')
           PYTHON
           fi
-          if [ "$EVENT" = workflow_dispatch ] && [ "$GITHUB_ACTOR" = 'github-actions[bot]' ]; then
-            if [ "${{ vars.PAUSE_EV_COLLECTION == 'true' }}" = true ] || { [ -n "$OWNER" ] && [ "$OWNER" != actions ]; }; then
+          if { [ "$EVENT" = schedule ] && [ "${OWNER:-actions}" = actions ]; } || { [ "$EVENT" = workflow_dispatch ] && [ "$GITHUB_ACTOR" = 'github-actions[bot]' ]; }; then
+            if [ -z "$HANDOFF" ] || [ "${{ vars.PAUSE_EV_COLLECTION == 'true' }}" = true ] || { [ -n "$OWNER" ] && [ "$OWNER" != actions ]; }; then
               echo "mode=idle" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -189,6 +203,31 @@ jobs:
           name: ev-data-${{ github.run_attempt }}
           path: .pages
           retention-days: 1
+      - name: Record the local coverage used by this run
+        id: clock
+        if: success() && vars.EV_COLLECTION_HANDOFF != '' && vars.PAUSE_EV_COLLECTION != 'true' && (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+        run: |
+          python - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          from datetime import datetime
+          import json
+          from pathlib import Path
+          p=Path('public/data/manifest.json')
+          if p.exists():
+              stamp=json.loads(p.read_text()).get('statusCoverageAt')
+              if stamp:
+                  print('coverage='+datetime.fromisoformat(stamp.replace('Z','+00:00')).isoformat())
+          PYTHON
+      - name: Allow one follow-up for a transient provider outage
+        id: transient
+        if: failure() && steps.collect.outcome == 'failure' && !inputs.network_retry && steps.mode.outputs.mode == 'auto'
+        run: |
+          python - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          result=json.loads(Path('public/data/collection-attempt.json').read_text())
+          if result['code']=='NETWORK_ERROR':
+              print('retry=true')
+          PYTHON
   deploy:
     needs: build
     if: needs.build.outputs.mode != 'idle'
@@ -257,3 +296,31 @@ jobs:
         with:
           key: ev-receipts-v1-${{ github.run_id }}-${{ github.run_attempt }}
           path: .cache/ev-receipts.json
+
+  next-collection:
+    needs: [build, deploy]
+    # No long-lived recovery workflow. Stop on pause, handoff, failure or cancellation.
+    if: >-
+      always() && !cancelled() && github.repository == 'softm/evchargingstation-worker' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      ((needs.build.outputs.coverage != '' && needs.build.result == 'success' && (needs.deploy.result == 'success' ||
+        (needs.deploy.result == 'skipped' && needs.build.outputs.mode == 'idle'))) ||
+        (needs.build.result == 'failure' && needs.build.outputs.retry == 'true')) &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Request one next collection unless another trigger has arrived
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NETWORK_RETRY: ${{ needs.build.outputs.retry }}
+          COVERAGE: ${{ needs.build.outputs.coverage }}
+        run: python scripts/next_collection.py

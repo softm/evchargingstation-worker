@@ -21,7 +21,7 @@ test('three actual scheduled runs, KST rollover and ledger regression',()=>{
   }
   verifyReceipts([...runs.slice(0,2),{...runs[2],day:'2026-12-28',used:2,coverage:'2026-12-27T15:01:00Z'}]);
 });
-import {compare} from '../scripts/compare-batch.mjs';
+import {compare,replayFailure} from '../scripts/compare-batch.mjs';
 import {requireDay,extendComparison} from '../scripts/gate.mjs';
 test('identical input comparison detects state drift without contacting the provider',()=>{
   const groups={column:()=> 'g01',accepts:()=>true};
@@ -30,7 +30,13 @@ test('identical input comparison detects state drift without contacting the prov
     before:[['S1','01','2',before,before]],expected:[['S1','01','3',at,at]]};
   assert.equal(compare(data,groups).changes,1);
   data.expected[0][2]='2';
-  assert.throws(()=>compare(data,groups));
+  assert.throws(()=>compare(data,groups),err=>replayFailure(err,data).reason==='STATUS_MISMATCH');
+  data.input.push({...data.input[0],stat:'2'});
+  assert.throws(()=>compare(data,groups),err=>{
+    assert.deepEqual(replayFailure(err,data),{ok:false,reason:'STATUS_CONFLICT',rows:2,unique:1,duplicates:1});
+    return true;
+  });
+  assert.deepEqual(replayFailure({code:'SECRET',message:'SECRET'}),{ok:false,reason:'REPLAY_FAILED',rows:0,unique:0,duplicates:0});
 });
 test('comparison gate needs 24h of continuous real input, resets at gaps and disagreements',()=>{
   const rows=[];

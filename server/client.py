@@ -337,7 +337,7 @@ class OpenDataClient:
                 # No response accepted yet. A smaller page is safe only on the
                 # first request of this isolated batch, never after page 1.
                 if operation == "getChargerStatus" and page_no == 1 and self.status_page_size and self.page_size > 2500:
-                    self.page_size = max(2500, self.page_size // 2)
+                    self.page_size = 5000 if self.page_size > 5000 else max(2500, self.page_size // 2)
                     query["numOfRows"] = self.page_size
                     request = Request(f"{API_BASE}/{operation}?{urlencode(query)}", headers=dict(request.header_items()))
             self.sleeper(min(2 ** attempt, 4))

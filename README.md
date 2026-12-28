@@ -11,7 +11,7 @@
 
 - 이 저장소의 Actions가 전국 자료, 요금, 수집 시각, 검색 인덱스와 256개 등록부를 만든다. Pages 아티팩트는 .pages 디렉터리만 포함한다. 인증키와 요청 원장, 원본 상태 캐시는 포함하지 않는다.
 - 첫 게시에서는 기존 정상 스냅샷만 검증해 옮긴다. 웹 저장소의 수집을 중지하고 마지막 KST 일일 원장 날짜와 횟수를 확인한 다음 이 저장소의 Actions 변수 EV_COLLECTION_HANDOFF에 YYYY-MM-DD:횟수 형식으로 설정한다. 이 값이 있어야 예약 수집이 켜지고 이전 주소로부터 가져오기는 닫힌다. 이후에도 값을 유지한다. 새 원장에서 더 큰 횟수를 줄이지 않는다.
-- 한국환경공단 키는 이 저장소의 DATA_GO_KR_SERVICE_KEY Secret에 등록한다. PAUSE_EV_COLLECTION=true는 예약 일시 중지다. 5분 간격 실행은 GitHub 상황에 따라 지연될 수 있다. 기본 한도는 실행당 100회, KST 하루 1,000회다. 승인된 요금표 수집만 CHARGEINFO_REUSE_APPROVED로 활성화한다.
+- 한국환경공단 키는 이 저장소의 DATA_GO_KR_SERVICE_KEY Secret에 등록한다. PAUSE_EV_COLLECTION=true는 예약 일시 중지다. 기존 담당이 actions일 때 전국 충전기 상태 변경분(getChargerStatus)을 5분마다 수집한다. 직전 수집 기준 시각에 5분을 더해 다음 실행 한 건을 workflow_dispatch로 요청한다. GitHub 자체 schedule은 유지하며 이미 대기 중인 실행이 있으면 추가 요청을 생략한다. GitHub 상황에 따라 실행이 지연될 수 있다. 네트워크 재시도를 소진하면 후속 실행을 한 번만 요청한다. 지속 실패 시 다음 예약 이벤트를 기다린다. 자동 요청과 자체 예약의 증빙은 구분한다. 전체 정보(getChargerInfo)는 하루 간격 또는 누락 복구 시 수집한다. Worker로 이전하면 후속 요청을 중지한다. 기본 한도는 실행당 100회, KST 하루 1,000회다. 승인된 요금표 수집만 CHARGEINFO_REUSE_APPROVED로 활성화한다.
 - auto는 24시간 주기 또는 상태 확인 공백이 10분을 넘으면 전체 수집을 수행한다. full은 전체 수집, status는 변경분을 우선하며 상태 공백은 전체 수집으로 복구한다. skip은 기존 캐시를 다시 게시한다. 실패한 수집은 이전 정상 게시본을 유지하고 Actions에서 실패로 보고한다. Pages 게시와 Cloudflare 코드 배포는 별도 작업이다.
 - 로컬 검증은 python -m unittest discover -s tests, npm run check, node scripts/import-pages.mjs --current, node scripts/build-pages.mjs 순서로 진행한다.
 
