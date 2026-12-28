@@ -1,3 +1,4 @@
+import {publishManifest} from './publish-manifest.mjs';
 import {copyFile, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {gunzipSync} from 'node:zlib';
 import {strict as assert} from 'node:assert';
@@ -32,7 +33,7 @@ await compressRegionFiles(output,manifest);
 const previous=manifest.searchIndex?.path;
 await buildSearchIndex(output,manifest);
 if (previous) assert.equal(manifest.searchIndex.path,previous,'Incompatible national search index');
-await writeFile(output+'/manifest.json',JSON.stringify(manifest)+'\n');
+await publishManifest(output, manifest);
 const snapshot=await getSnapshot(output);
 const groups=JSON.parse(gunzipSync(await readFile('data/station-groups.json.gz')));
 const districts=await read('data/district-groups.json');
