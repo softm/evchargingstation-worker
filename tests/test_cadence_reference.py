@@ -56,3 +56,36 @@ class ReferenceTest(unittest.TestCase):
             self.assertFalse(report['replayed'])
             self.assertEqual(report['samples'][0]['error'], 'PAGE_MISMATCH')
             self.assertFalse((Path(tmp)/'60.json').exists())
+
+    def test_equal_timestamp_correction_is_replayed_but_not_counted_as_a_transition(self):
+        start = datetime(2026, 12, 28, tzinfo=timezone.utc)
+        before = dict(statId='A', chgerId='01', stat='2', statUpdDt='20261228085955')
+        snapshot = dict(statusCoverageAt=iso(start-timedelta(seconds=5)),
+                        rows={record_key(before): before})
+
+        class Feed:
+            elapsed = 0
+
+            def now(self):
+                return start + timedelta(seconds=self.elapsed)
+
+            def sleep(self, seconds):
+                self.elapsed += seconds
+
+            def fetch_all(self, operation, period):
+                item = dict(before, stat='3') if self.elapsed else before
+                return Batch([item], self.now(), self.now(), 1, 1)
+
+        feed = Feed()
+        with TemporaryDirectory() as tmp:
+            report = trial(feed, Path(tmp), project([before]), 'fixture', snapshot['statusCoverageAt'],
+                           snapshot=snapshot, slots=3, clock=lambda: feed.elapsed,
+                           now=feed.now, sleep=feed.sleep)
+            self.assertTrue(report['complete'])
+            self.assertTrue(report['requiresReview'])
+            self.assertEqual(report['sameTimestampCorrections'], {'30': 1, '60': 1})
+            self.assertEqual(report['pairs'][0]['confirmedEarlier'], 0)
+            self.assertEqual(report['pairs'][0]['earlierStatusChanges'], 0)
+            self.assertEqual(report['samples'][1]['30']['delta'], 0)
+            self.assertEqual(report['reference']['60']['different'], 0)
+            self.assertEqual(snapshot['rows'][record_key(before)]['stat'], '2')

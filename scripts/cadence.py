@@ -36,7 +36,7 @@ def project(rows):
     return result
 
 
-def delta(state, rows):
+def delta(state, rows, corrections=None):
     changes = {}
     for key, (stamp, status, operator) in rows.items():
         require(key in state, 'BASE_REQUIRED')
@@ -44,7 +44,11 @@ def delta(state, rows):
         require(not (owner and operator and owner != operator), 'ID_COLLISION')
         if stamp < old:
             continue
-        require(stamp != old or status == code, 'STATUS_CONFLICT')
+        if stamp == old and status != code:
+            # Only the isolated, ordered trial opts into recording this ambiguity.
+            # Production _delta retains the newest observation even on equal timestamps.
+            require(corrections is not None, 'STATUS_CONFLICT')
+            corrections[key] = [stamp, status, operator or owner]
         if stamp > old:
             changes[key] = [stamp, status, operator or owner]
     return changes
@@ -75,22 +79,29 @@ def replay(folder, index):
         require(patch['generation'] == index['generation'] and patch['seq'] == seq
                 and patch['previous'] == coverage and patch['coverage'] > coverage, 'PATCH_GAP')
         require(delta(state, patch['rows']) == patch['rows'], 'STALE_PATCH')
+        corrections = patch.get('corrections', {})
+        verified = {}
+        require(not corrections.keys() & patch['rows'].keys(), 'PATCH_OVERLAP')
+        require(not delta(state, corrections, verified) and verified == corrections, 'BAD_CORRECTION')
         state.update(patch['rows'])
+        state.update(corrections)
         coverage = patch['coverage']
     require(coverage == index['coverage'], 'PATCH_GAP')
     return state
 
 
-def advance(folder, index, state, changes, coverage):
+def advance(folder, index, state, changes, coverage, corrections=None):
+    corrections = corrections or {}
     seq = len(index['deltas']) + 1
     require(coverage > index['coverage'], 'CLOCK_REVERSED')
     patch = dict(generation=index['generation'], seq=seq, previous=index['coverage'],
-                 coverage=coverage, rows=changes)
+                 coverage=coverage, rows=changes, corrections=corrections)
     entry = save(folder, f"{index['cadence']}-{seq}.json.gz", patch)
     require(read(folder, entry) == patch, 'WRITE_MISMATCH')
     updated = {**index, 'coverage': coverage, 'deltas': index['deltas'] + [entry]}
     atomic_json(folder / f"{index['cadence']}.json", updated)
     state.update(changes)
+    state.update(corrections)
     return updated, entry['bytes']
 
 
@@ -152,12 +163,14 @@ def trial(client, folder, base, generation, coverage, *, snapshot=None, slots=5,
             require(batch.total_count == len(batch.items), 'PAGE_MISMATCH')
             require((batch.completed_at-prior).total_seconds() <= period*60, 'STATUS_GAP')
             rows = project(batch.items)
-            changes = {n: delta(states[n], rows) for n in active}
+            corrections = {n: {} for n in active}
+            changes = {n: delta(states[n], rows, corrections[n]) for n in active}
             transitions = {k for k,v in changes[30].items() if states[30][k][1] != v[1]}
             for n in active:
                 changed = sum(states[n][k][1] != v[1] for k, v in changes[n].items())
-                indices[n], size = advance(folder, indices[n], states[n], changes[n], sample['at'])
-                sample[str(n)] = dict(delta=len(changes[n]), statusChanges=changed, bytes=size)
+                indices[n], size = advance(folder, indices[n], states[n], changes[n], sample['at'], corrections[n])
+                sample[str(n)] = dict(delta=len(changes[n]), statusChanges=changed,
+                                      corrections=len(corrections[n]), bytes=size)
             if snapshot is not None:
                 for n in active:
                     accepted[n].append(batch)
@@ -196,6 +209,11 @@ def trial(client, folder, base, generation, coverage, *, snapshot=None, slots=5,
             report.setdefault('reference', {})[str(n)] = check
         del restored
     report['replayed'] = True
+    report['sameTimestampCorrections'] = {
+        str(n): sum(s.get(str(n), {}).get('corrections', 0) for s in report['samples'])
+        for n in states
+    }
+    report['requiresReview'] = any(report['sameTimestampCorrections'].values())
     report['complete'] = (all(c['different'] == 0 for c in report.get('reference', {}).values())
                           and len(report['pairs']) == slots//2 and len(report['samples']) == slots
                           and all(s.get('ok') and s['readySeconds'] < 30
