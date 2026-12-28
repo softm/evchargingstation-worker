@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {changesByGroup} from '../lib/collect-minute.js';
 import {pack,openGroup,seconds} from '../lib/patch.js';
 import {stationGroups} from '../lib/station-groups.js';
+import {conflictSummary} from './conflict-summary.mjs';
 import {chargerIndex} from '../lib/charger-index.js';
 
 // Only bounded error categories and counts may leave the private replay.
@@ -18,6 +19,17 @@ export function replayFailure(error,data){
   const rows=Array.isArray(data?.input)?data.input:[];
   const unique=new Set(rows.map(r=>JSON.stringify([r?.statId,r?.chgerId]))).size;
   return {ok:false,reason,rows:rows.length,unique,duplicates:rows.length-unique};
+}
+
+// Preserve the compact replayFailure contract. Only the collection receipt
+// needs the additional aggregate diagnostics.
+export function diagnoseFailure(error,data){
+  const failure=replayFailure(error,data);
+  if(failure.reason==='STATUS_CONFLICT'&&Array.isArray(data?.before)){
+    try { failure.conflicts=conflictSummary(data); }
+    catch { failure.diagnosticsUnavailable=true; }
+  }
+  return failure;
 }
 export function compare(input,groups){
   const sets=new Map(),out=new Map();
@@ -57,7 +69,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
       candidate.comparison=compare(data,groups);
     }
   }catch(error){
-    candidate.comparison=replayFailure(error,data);
+    candidate.comparison=diagnoseFailure(error,data);
   }finally{
     rmSync(path,{force:true});
     writeFileSync('.cache/ev-candidate.json',JSON.stringify(candidate));
