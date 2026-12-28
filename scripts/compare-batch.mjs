@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {changesByGroup} from '../lib/collect-minute.js';
 import {pack,openGroup,seconds} from '../lib/patch.js';
 import {stationGroups} from '../lib/station-groups.js';
+import {conflictSummary} from './conflict-summary.mjs';
 import {chargerIndex} from '../lib/charger-index.js';
 
 // Only bounded error categories and counts may leave the private replay.
@@ -17,7 +18,12 @@ export function replayFailure(error,data){
   const reason=safeCodes.has(error?.code)?error.code:reasons.get(error?.message)||'REPLAY_FAILED';
   const rows=Array.isArray(data?.input)?data.input:[];
   const unique=new Set(rows.map(r=>JSON.stringify([r?.statId,r?.chgerId]))).size;
-  return {ok:false,reason,rows:rows.length,unique,duplicates:rows.length-unique};
+  const failure={ok:false,reason,rows:rows.length,unique,duplicates:rows.length-unique};
+  if(reason==='STATUS_CONFLICT'&&Array.isArray(data?.before)){
+    try { failure.conflicts=conflictSummary(data); }
+    catch { failure.diagnosticsUnavailable=true; }
+  }
+  return failure;
 }
 export function compare(input,groups){
   const sets=new Map(),out=new Map();

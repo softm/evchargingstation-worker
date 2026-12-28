@@ -13,7 +13,8 @@ def comparison(old, updated, batch):
         'coverage':iso(batch.started_at),'completed':iso(batch.completed_at),
         'before':[project(old,k) for k in keys],
         'expected':[project(updated,k) for k in keys],
-        'input':[{k:text(row.get(k)) for k in ('statId','chgerId','stat','statUpdDt','busiId')}
+        'input':[dict({k:text(row.get(k)) for k in ('statId','chgerId','stat','statUpdDt','busiId')},
+                      observedAt=row.get('_observedAt'))
                  for row in batch.items]
     }
 
