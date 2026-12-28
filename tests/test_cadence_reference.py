@@ -1,0 +1,43 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from scripts.cadence import compare_reference, project, trial
+from server.client import Batch, iso
+from server.collector import record_key
+
+
+class ReferenceTest(unittest.TestCase):
+    def test_real_merger_against_both_streams_and_corruption(self):
+        start = datetime(2026, 12, 28, tzinfo=timezone.utc)
+        initial = dict(statId='A', chgerId='01', stat='2', statUpdDt='20261228085955')
+        update = dict(initial, stat='3', statUpdDt='20261228090015')
+        base = project([initial])
+        snapshot = dict(statusCoverageAt=iso(start-timedelta(seconds=5)),
+                        rows={record_key(initial): initial})
+
+        class Feed:
+            elapsed = 0
+
+            def now(self):
+                return start + timedelta(seconds=self.elapsed)
+
+            def sleep(self, seconds):
+                self.elapsed += seconds
+
+            def fetch_all(self, operation, period):
+                item = update if self.elapsed else initial
+                return Batch([item], self.now(), self.now(), 1, 1)
+
+        feed = Feed()
+        with TemporaryDirectory() as tmp:
+            report = trial(feed, Path(tmp), base, 'fixture', snapshot['statusCoverageAt'],
+                           snapshot=snapshot, slots=3, clock=lambda: feed.elapsed,
+                           now=feed.now, sleep=feed.sleep)
+            self.assertTrue(report['complete'])
+            for cadence in ('30', '60'):
+                self.assertEqual(report['reference'][cadence], dict(compared=1, different=0))
+            damaged = compare_reference(Path(tmp), snapshot, [feed.fetch_all('getChargerStatus', 2)], base)
+            self.assertEqual(damaged, dict(compared=1, different=1))
+            self.assertEqual(snapshot['rows'][record_key(initial)]['stat'], '2')
