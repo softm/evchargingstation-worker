@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable
@@ -213,26 +213,44 @@ class CallBudget:
         self.ledger = ledger
         self.clock = clock
         self.used = 0
+        self.attempts = {}
+        self.retries = 0
         self._memory: dict[str, Any] = {}
         self._lock = Lock()
 
     def reset_run(self) -> None:
         with self._lock:
             self.used = 0
+            self.attempts.clear()
+            self.retries = 0
 
-    def consume(self) -> None:
+    def _used_today(self, day: str) -> int:
+        if not self.ledger and not self._memory:
+            return 0
+        try:
+            row = json.loads(self.ledger.read_text(encoding="utf-8")) if self.ledger else self._memory
+            stamp = date.fromisoformat(row["date"]).isoformat()
+            count = row["calls"]
+            if stamp != row["date"] or stamp > day or type(count) is not int or count < 0:
+                raise ValueError
+            return count if stamp == day else 0
+        except FileNotFoundError:
+            if not self._memory:
+                return 0
+        except (KeyError, TypeError, ValueError, OSError):
+            pass
+        raise CollectionError("INVALID_LEDGER", "호출 원장을 확인할 수 없어 수집을 중지했습니다.")
+
+    def consume(self, operation: str = "other", *, retry: bool = False) -> None:
         # A full inventory requests at most a few pages concurrently. Protect
         # the per-run budget AND the on-disk KST ledger under the same lock.
         with self._lock:
             if self.used >= self.per_run:
                 raise CollectionError("RUN_BUDGET_EXCEEDED", "이번 수집의 API 호출 예산을 모두 사용했습니다.")
             day = self.clock().astimezone(KST).date().isoformat()
-            ledger = read_json(self.ledger, {}) if self.ledger else self._memory
-            if not isinstance(ledger, dict):
-                ledger = {}
-            used = ledger.get("calls", 0) if ledger.get("date") == day else 0
-            if not isinstance(used, int) or isinstance(used, bool) or used < 0:
-                used = 0
+            used = self._used_today(day)
+            if self._memory.get("date") == day and used < self._memory["calls"]:
+                raise CollectionError("INVALID_LEDGER", "당일 호출 누계가 감소하여 수집을 중지했습니다.")
             if used >= self.per_day:
                 raise CollectionError("DAILY_BUDGET_EXCEEDED", "오늘 설정한 API 호출 예산을 모두 사용했습니다.")
             updated = {"date": day, "calls": used + 1}
@@ -240,6 +258,8 @@ class CallBudget:
                 atomic_json(self.ledger, updated)
             self._memory = updated
             self.used += 1
+            self.attempts[operation] = self.attempts.get(operation, 0) + 1
+            self.retries += int(retry)
 
 
 class OpenDataClient:
@@ -300,7 +320,7 @@ class OpenDataClient:
         bounded = operation == "getChargerStatus" and self.status_page_size and self.network_retry_timeout
         timeout = min(20, self.timeout) if bounded else self.timeout
         for attempt in range(self.retries + 1):
-            self.budget.consume()
+            self.budget.consume(operation, retry=attempt > 0)
             try:
                 with self.opener(request, timeout=timeout) as response:
                     payload = response.read(MAX_RESPONSE_BYTES + 1)

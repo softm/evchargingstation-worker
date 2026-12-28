@@ -60,7 +60,16 @@ def main() -> int:
             inventory_refresh_seconds=positive_environment("INVENTORY_REFRESH_SECONDS", 86400),
             release_retention=positive_environment("RELEASE_RETENTION", 3),
         )
-        print(json.dumps(collector.run(arguments.mode), ensure_ascii=False))
+        try:
+            result = collector.run(arguments.mode)
+        finally:
+            # Separate HTTP retries from accepted pages and wider coverage queries.
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                print("EV request attempts", json.dumps({
+                    "calls": budget.used, "byOperation": budget.attempts,
+                    "pageRetries": budget.retries, "runLimit": budget.per_run, "dayLimit": budget.per_day,
+                }), flush=True)
+        print(json.dumps(result, ensure_ascii=False))
         return 0
     except CollectionError as error:
         print(json.dumps({"status": "error", "code": error.code, "message": error.message}, ensure_ascii=False), file=sys.stderr)
