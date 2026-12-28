@@ -38,6 +38,7 @@ jobs:
       receipt: ${{ steps.receipt.outcome }}
       coverage: ${{ steps.clock.outputs.coverage }}
       retry: ${{ steps.transient.outputs.retry }}
+      failed_at: ${{ steps.transient.outputs.failed_at }}
       primary_calls: ${{ steps.primary.outputs.calls }}
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || (vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != ''))
     runs-on: ubuntu-latest
@@ -254,6 +255,13 @@ jobs:
           result=json.loads(Path('public/data/collection-attempt.json').read_text())
           if result['code']=='NETWORK_ERROR':
               print('retry=true')
+              from datetime import datetime
+              try:
+                  stamp=datetime.fromisoformat(result.get('attemptedAt',''))
+                  if stamp.tzinfo is not None:
+                      print('failed_at='+stamp.isoformat())
+              except (TypeError, ValueError):
+                  pass  # Use the original retry delay if the clock is unavailable.
           PYTHON
   cadence:
     # One opt-in experiment inside the existing serialized workflow. It never publishes to Pages.
@@ -408,6 +416,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NETWORK_RETRY: ${{ needs.build.outputs.retry }}
+          FAILED_AT: ${{ needs.build.outputs.failed_at }}
           PRIOR_FAILURE: ${{ inputs.network_retry }}
           COVERAGE: ${{ needs.build.outputs.coverage }}
         run: python scripts/next_collection.py
