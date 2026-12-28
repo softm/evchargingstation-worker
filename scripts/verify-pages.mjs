@@ -1,7 +1,9 @@
 import {strict as assert} from 'node:assert';
 import {setTimeout as wait} from 'node:timers/promises';
-import {readFile} from 'node:fs/promises';
+import {appendFile, readFile} from 'node:fs/promises';
 import {DATA_ROOT} from '../lib/data-root.js';
+
+class StaleManifest extends Error {}
 
 const origin = 'https://ev.softm.net';
 
@@ -20,7 +22,7 @@ export async function verifyPages({
   const start = now();
   const deadline = start + budgetMs;
   let query = 0;
-  for (const path of paths) {
+  for (const [index, path] of paths.entries()) {
     const bytes = path === 'manifest.json' ? manifest : await read(path);
     for (let attempt = 1; ; attempt++) {
       const remaining = deadline - now();
@@ -37,10 +39,18 @@ export async function verifyPages({
           let detail = '';
           if (path === 'manifest.json') {
             let observed;
-            try { observed = JSON.parse(received).generatedAt; } catch {}
+            let snapshot;
+            try { snapshot = JSON.parse(received); } catch {}
+            observed = snapshot?.generatedAt;
             const stamp = Date.parse(observed);
             detail = ' expected=' + expected.generatedAt + ' observed=' +
               (Number.isFinite(stamp) ? new Date(stamp).toISOString() : 'invalid');
+            if (index === 0 && snapshot?.schemaVersion === 1 && snapshot.mode === 'snapshot' &&
+                typeof observed === 'string' && stamp < Date.parse(expected.generatedAt) &&
+                Date.parse(snapshot.statusCoverageAt) < Date.parse(expected.statusCoverageAt) &&
+                snapshot.totalStations > 0 && Array.isArray(snapshot.regions) && snapshot.regions.length) {
+              throw new StaleManifest('Different data at ' + path + detail);
+            }
           }
           throw new Error('Different data at ' + path + detail);
         }
@@ -57,6 +67,18 @@ export async function verifyPages({
   return expected.generatedAt;
 }
 
+// Signal only publication lag. The failed step must still prevent a receipt.
+export async function verifyPublication(options, output = process.env.GITHUB_OUTPUT) {
+  try {
+    return await verifyPages(options);
+  } catch (error) {
+    if (error instanceof StaleManifest && output) {
+      await appendFile(output, 'stale_pages=true\n');
+    }
+    throw error;
+  }
+}
+
 if (import.meta.main) {
-  console.log('Pages verified', DATA_ROOT, await verifyPages());
+  console.log('Pages verified', DATA_ROOT, await verifyPublication());
 }
