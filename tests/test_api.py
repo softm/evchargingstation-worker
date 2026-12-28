@@ -468,6 +468,39 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.manifest()["statusCoverageAt"], "2026-10-19T00:05:00Z")
         self.assertEqual(self.region()["stations"][0]["chargers"][0]["statusChangedAt"], old_changed)
 
+    def test_actions_budget_recovers_after_timeouts_without_resetting_usage(self):
+        # Reproduce 987 calls spent and 54 inventory pages, using small fixtures.
+        import re
+        def daily_limit(name):
+            workflow = (ROOT / ".github/workflows" / name).read_text()
+            match = re.search(r"MAX_API_CALLS_PER_DAY: \$\{\{ vars\.MAX_API_CALLS_PER_DAY \|\| '(\d+)'", workflow)
+            self.assertIsNotNone(match)
+            return int(match.group(1))
+        limit = daily_limit("collect-and-deploy.yml")
+        self.assertEqual(limit, daily_limit("status-rollout.yml"))
+        self.assertGreaterEqual(limit, 288 * 100)
+        rows = [row(station=f"EV{i:05d}") for i in range(532)]
+        self.full(rows)
+        self.clock.advance(601)
+        ledger = self.directory / "budget.json"
+        atomic_json(ledger, {"date": "2026-10-19", "calls": 987})
+        pages = [payload(rows[i:i+10], len(rows), i//10+1) for i in range(0, len(rows), 10)]
+        opener = QueueOpener([TimeoutError(), *pages, payload([])])
+        def set_budget(day):
+            self.collector.client = OpenDataClient(
+                "dummy", budget=CallBudget(per_day=day, ledger=ledger, clock=self.clock),
+                opener=opener, page_size=10, clock=self.clock, sleeper=lambda _: None)
+        set_budget(1000)
+        with self.assertRaisesRegex(CollectionError, "DAILY_BUDGET_EXCEEDED"):
+            self.collector.run("auto")
+        self.assertEqual(opener.requests, [])
+        set_budget(limit)
+        self.collector.adaptive_period = True
+        result = self.collector.run("auto")
+        self.assertEqual((result["inventoryPages"], result["catchUp"]), (54, "ok"))
+        self.assertEqual(read_json(ledger)["calls"], 987 + 1 + 54 + 1)
+        self.assertEqual(self.manifest()["totalChargers"], len(rows))
+
     def test_repeated_expired_recovery_costs_zero_until_kst_reset(self):
         self.clock.now = datetime(2026, 12, 28, 14, 40, tzinfo=timezone.utc)
         rows = [row(station=f"ST{i:03d}") for i in range(11)]
