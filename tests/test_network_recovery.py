@@ -18,6 +18,15 @@ class CollectionRecovery(unittest.TestCase):
             self.assertEqual([c.kwargs["timeout"] for c in opener.call_args_list], expected)
             self.assertEqual(budget.consume.call_count, 3)
 
+    def test_three_status_timeouts_leave_room_for_checkpoint_recovery(self):
+        opener=Mock(side_effect=TimeoutError())
+        client=OpenDataClient("test", opener=opener, status_page_size=7500,
+                              network_retry_timeout=60, sleeper=lambda _: None)
+        with self.assertRaises(CollectionError):
+            client.fetch_all("getChargerStatus",period=7)
+        self.assertEqual([c.kwargs["timeout"] for c in opener.call_args_list],[20,30,30])
+        self.assertEqual(client.page_size,9999)
+
     def test_no_retry_for_forbidden(self):
         opener = Mock(side_effect=HTTPError("https://example.org", 403, "Forbidden", {}, None))
         client = OpenDataClient("test", opener=opener, network_retry_timeout=60)

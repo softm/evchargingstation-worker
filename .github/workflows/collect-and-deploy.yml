@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       network_retry:
-        description: One follow-up after exhausted transient network retries
+        description: An earlier run encountered a transport failure
         type: boolean
         default: false
       due_epoch:
@@ -134,6 +134,7 @@ jobs:
           MAX_API_CALLS_PER_DAY: ${{ vars.MAX_API_CALLS_PER_DAY || '1000' }}
         run: python scripts/collect.py --mode "$REQUESTED_MODE" --output public/data --state-dir .cache/evchargingstation 2> /tmp/ev-collection-error.json
       - name: Record attempt without disclosing response bodies
+        id: attempt
         if: always() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure')
         env:
           COLLECTION_OUTCOME: ${{ steps.collect.outcome }}
@@ -154,6 +155,7 @@ jobs:
           CHARGEINFO_REUSE_APPROVED: ${{ vars.CHARGEINFO_REUSE_APPROVED || 'false' }}
         run: python scripts/collect_fees.py
       - name: Save ledger even after a failed request
+        id: saved
         if: always() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure' || (success() && steps.mode.outputs.mode == 'import'))
         uses: actions/cache/save@v6.1.0
         with:
@@ -217,9 +219,9 @@ jobs:
               if stamp:
                   print('coverage='+datetime.fromisoformat(stamp.replace('Z','+00:00')).isoformat())
           PYTHON
-      - name: Allow one follow-up for a transient provider outage
+      - name: Allow one accelerated retry, then retain the regular interval on transport failures
         id: transient
-        if: failure() && steps.collect.outcome == 'failure' && !inputs.network_retry && steps.mode.outputs.mode == 'auto'
+        if: failure() && steps.collect.outcome == 'failure' && steps.mode.outputs.mode == 'auto' && steps.attempt.outcome == 'success' && steps.saved.outcome == 'success'
         run: |
           python - <<'PYTHON' >> "$GITHUB_OUTPUT"
           import json
@@ -299,7 +301,7 @@ jobs:
 
   next-collection:
     needs: [build, deploy]
-    # No long-lived recovery workflow. Stop on pause, handoff, failure or cancellation.
+    # No long-lived recovery workflow. Stop on pause, handoff, non-transport failure or cancellation.
     if: >-
       always() && !cancelled() && github.repository == 'softm/evchargingstation-worker' &&
       github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
@@ -322,5 +324,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NETWORK_RETRY: ${{ needs.build.outputs.retry }}
+          PRIOR_FAILURE: ${{ inputs.network_retry }}
           COVERAGE: ${{ needs.build.outputs.coverage }}
         run: python scripts/next_collection.py

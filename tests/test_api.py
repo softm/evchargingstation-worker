@@ -478,6 +478,48 @@ class CollectorTests(unittest.TestCase):
                 self.assertEqual((self.collector.output_dir / "manifest.json").read_bytes(), before)
                 self.assertTrue(read_json(self.collector.state_path)["needsFullRefresh"])
 
+    def test_transport_only_retry_preserves_checkpoint_within_ten_minutes(self):
+        self.full()
+        self.collector.adaptive_period = True
+        before = self.manifest()
+        self.clock.advance(310)
+        self.client.add(error=CollectionError("NETWORK_ERROR", "transport"))
+        with self.assertRaises(CollectionError):
+            self.collector.run("auto")
+        self.assertEqual(self.manifest(), before)
+        self.assertFalse(read_json(self.collector.state_path)["needsFullRefresh"])
+        self.clock.advance(177)
+        self.client.add([row(stat="3")])
+        self.assertEqual(self.collector.run("auto")["operation"],"status")
+        self.assertEqual(self.client.operations[-1], ("getChargerStatus", {"period":10}))
+
+    def test_network_error_does_not_allow_overdue_status_only_run(self):
+        self.full()
+        self.clock.advance(310)
+        self.client.add(error=CollectionError("NETWORK_ERROR", "transport"))
+        with self.assertRaises(CollectionError):
+            self.collector.run("auto")
+        self.clock.advance(291)
+        self.client.add([row()])
+        self.assertEqual(self.collector.run("auto")["operation"], "full")
+
+    def test_recovery_inventory_error_keeps_force_refresh(self):
+        self.full()
+        self.clock.advance(310)
+        self.client.add([row(station="NEW")])
+        self.client.add(error=CollectionError("NETWORK_ERROR", "transport"))
+        with self.assertRaises(CollectionError):
+            self.collector.run("auto")
+        self.assertTrue(read_json(self.collector.state_path)["needsFullRefresh"])
+
+    def test_fast_inventory_provides_real_delta_when_comparing(self):
+        self.collector.adaptive_period = True
+        self.client.add([row()])
+        self.client.add([row(stat="3")])
+        result = self.collector.run("auto")
+        self.assertEqual((result["operation"],result["catchUp"]), ("full","ok"))
+        self.assertEqual(self.client.operations[-1], ("getChargerStatus", {"period":2}))
+
     def test_failed_run_keeps_manifest_and_marks_recovery_needed(self):
         self.full()
         before = (self.collector.output_dir / "manifest.json").read_bytes()
