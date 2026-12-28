@@ -13,9 +13,21 @@ WORKFLOW = 'repos/'+REPO+'/actions/workflows/collect-and-deploy.yml'
 def gh(*args):
     return subprocess.check_output(['gh','api',*args],timeout=25)
 
-def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False, prior_failure=False):
+def retry_due(current, failed_at, prior_failure):
+    if prior_failure:
+        return current + PERIOD
+    # Count ledger persistence and runner setup toward the first retry only.
+    try:
+        stamp = dt.datetime.fromisoformat(failed_at)
+        if stamp.tzinfo is not None and 0 <= current - stamp.timestamp() <= PERIOD:
+            return int(stamp.timestamp()) + 60
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return current + 60
+
+def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False, prior_failure=False, failed_at=None):
     if retry:
-        due=int(now())+(PERIOD if prior_failure else 60)
+        due=retry_due(int(now()), failed_at, prior_failure)
     else:
         stamp=dt.datetime.fromisoformat(coverage.replace('Z','+00:00'))
         if stamp.tzinfo is None or stamp.timestamp()>now()+5:
@@ -45,4 +57,5 @@ if __name__=='__main__':
         raise SystemExit('Wrong deployment target')
     print('Successor:',successor(os.environ['COVERAGE'],int(os.environ['GITHUB_RUN_ID']),
                                  retry=os.environ.get('NETWORK_RETRY')=='true',
-                                 prior_failure=os.environ.get('PRIOR_FAILURE')=='true'))
+        prior_failure=os.environ.get('PRIOR_FAILURE')=='true',
+        failed_at=os.environ.get('FAILED_AT')))
