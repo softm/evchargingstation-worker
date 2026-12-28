@@ -5,6 +5,10 @@ on:
     paths: ['.github/workflows/collect-and-deploy.yml', 'server/**', 'scripts/**', 'data/fees.json']
   workflow_dispatch:
     inputs:
+      compare_cadence:
+        description: Run a bounded 30 s and 60 s comparison using the same inputs
+        type: boolean
+        default: false
       network_retry:
         description: An earlier run encountered a transport failure
         type: boolean
@@ -34,6 +38,7 @@ jobs:
       receipt: ${{ steps.receipt.outcome }}
       coverage: ${{ steps.clock.outputs.coverage }}
       retry: ${{ steps.transient.outputs.retry }}
+      primary_calls: ${{ steps.primary.outputs.calls }}
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || (vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -173,6 +178,15 @@ jobs:
         id: receipt
         if: steps.collect.outcome == 'success' && vars.EV_STATUS_OWNER != 'cron'
         run: RECORD=true python -m scripts.collection_receipt
+      - name: Count only the production requests for the receipt
+        id: primary
+        if: steps.receipt.outcome == 'success' || steps.mode.outputs.mode == 'skip'
+        run: |
+          python - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import json, pathlib
+          f = pathlib.Path('.cache/ev-candidate.json')
+          print("calls=" + str(json.loads(f.read_text())['originCalls'] if f.exists() else 0))
+          PYTHON
       - name: Build and verify regions, search index and 256 registries
         if: steps.mode.outputs.mode != 'idle'
         run: node scripts/build-pages.mjs
@@ -236,6 +250,60 @@ jobs:
           if result['code']=='NETWORK_ERROR':
               print('retry=true')
           PYTHON
+  cadence:
+    # One opt-in experiment inside the existing serialized workflow. It never publishes to Pages.
+    needs: build
+    if: >-
+      github.repository == 'softm/evchargingstation-worker' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' && vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions') &&
+      needs.build.outputs.primary_calls != '' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.compare_cadence == true) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[ev-cadence]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: '3.12'
+      - uses: actions/cache/restore@v6.1.0
+        id: restore_probe
+        with:
+          path: |
+            .cache/evchargingstation
+            public/data
+          key: ev-data-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ev-data-v2-
+          fail-on-cache-miss: true
+      - name: Require the current ledger after a production collection
+        if: needs.build.outputs.mode != 'skip' && steps.restore_probe.outputs.cache-hit != 'true'
+        run: exit 1
+      - name: Compare two minute intervals using five samples
+        id: probe
+        timeout-minutes: 4
+        env:
+          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
+          MAX_API_CALLS_PER_RUN: ${{ vars.MAX_API_CALLS_PER_RUN || '100' }}
+          MAX_API_CALLS_PER_DAY: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
+          PRIMARY_CALLS: ${{ needs.build.outputs.primary_calls }}
+        run: python -m scripts.cadence
+      - name: Preserve measured calls in the same ledger without publishing trial data
+        if: always() && (steps.probe.outcome == 'success' || steps.probe.outcome == 'failure')
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            .cache/evchargingstation
+            public/data
+          key: ev-data-v2-${{ github.run_id }}-${{ github.run_attempt }}-cadence
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('cadence-summary.json') != ''
+        with:
+          name: cadence-summary
+          path: cadence-summary.json
+          retention-days: 7
   deploy:
     needs: build
     if: needs.build.outputs.mode != 'idle'
