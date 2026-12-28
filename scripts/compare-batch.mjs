@@ -8,13 +8,24 @@ import {pack,openGroup,seconds} from '../lib/patch.js';
 import {stationGroups} from '../lib/station-groups.js';
 import {chargerIndex} from '../lib/charger-index.js';
 
+// Only bounded error categories and counts may leave the private replay.
+const safeCodes=new Set(['INVALID_CHANGE','MAPPING_REQUIRED','STATUS_CONFLICT','INVALID_PATCH',
+  'DUPLICATE_CHARGER','BASE_TOO_LARGE','INVALID_BASE','NEW_CHARGER','NOT_FOUND']);
+const reasons=new Map([['Status mismatch','STATUS_MISMATCH'],['Coverage mismatch','COVERAGE_MISMATCH'],
+  ['Row count mismatch','ROW_COUNT_MISMATCH'],['Mapping mismatch','MAPPING_REQUIRED']]);
+export function replayFailure(error,data){
+  const reason=safeCodes.has(error?.code)?error.code:reasons.get(error?.message)||'REPLAY_FAILED';
+  const rows=Array.isArray(data?.input)?data.input:[];
+  const unique=new Set(rows.map(r=>JSON.stringify([r?.statId,r?.chgerId]))).size;
+  return {ok:false,reason,rows:rows.length,unique,duplicates:rows.length-unique};
+}
 export function compare(input,groups){
   const sets=new Map(),out=new Map();
   const m={changes:0,missed:0};
   const updates=changesByGroup(input.input,groups,seconds(input.completed),m);
   for(const [id,cid,status,at,observed] of input.before){
     const key=groups.column(id);
-    assert(key&&groups.accepts(id,cid));
+    assert(key&&groups.accepts(id,cid),'Mapping mismatch');
     if(!sets.has(key))sets.set(key,[]);
     sets.get(key).push([id,cid,'00',status,at?seconds(at):0,seconds(observed)]);
   }
@@ -23,8 +34,8 @@ export function compare(input,groups){
     current.apply(updates[key]||[]);
     out.set(key,openGroup(current.encode()));
   }
-  assert.equal(input.expected.length,input.before.length);
-  assert.equal(input.expected.length,m.changes);
+  assert(input.expected.length===input.before.length,'Row count mismatch');
+  assert(input.expected.length===m.changes,'Row count mismatch');
   for(const [id,cid,status,at] of input.expected){
     const projected=out.get(groups.column(id)).station(id).chargers.find(x=>x.id===cid);
     assert(projected&&projected.status===status&&seconds(projected.statusChangedAt)===seconds(at),'Status mismatch');
@@ -36,16 +47,17 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const read=p=>JSON.parse(readFileSync(p,'utf8'));
   const bin=n=>Uint8Array.from(readFileSync('.compiled/'+n+'.bin')).buffer;
   const candidate=read('.cache/ev-candidate.json');
+  let data;
   try{
     if(!existsSync(path))candidate.comparison={ok:false,reason:'NO_DELTA'};
     else{
       const groups=chargerIndex(stationGroups(bin('station-groups')),bin('charger-ids'));
-      const data=read(path);
-      assert.equal(data.coverage,candidate.coverage);
+      data=read(path);
+      assert(data.coverage===candidate.coverage,'Coverage mismatch');
       candidate.comparison=compare(data,groups);
     }
-  }catch{
-    candidate.comparison={ok:false,reason:'REPLAY_FAILED'};
+  }catch(error){
+    candidate.comparison=replayFailure(error,data);
   }finally{
     rmSync(path,{force:true});
     writeFileSync('.cache/ev-candidate.json',JSON.stringify(candidate));

@@ -32,12 +32,14 @@ class CollectionRecovery(unittest.TestCase):
             return io.BytesIO(json.dumps(dict(resultCode="00", pageNo=num, totalCount=total,
                 items=dict(item=[{"statId":"ST01","chgerId":"01"}]*size))).encode())
         for fail_at, responses, sizes in (
+            (1,[TimeoutError(),page(1,5000,5001),page(2,1,5001)],[7500,5000,5000]),
+            (2,[page(1,7500,7501),TimeoutError(),page(2,1,7501)],[7500,7500,7500]),
             (1,[TimeoutError(),page(1,2500,2501),page(2,1,2501)],[5000,2500,2500]),
             (2,[page(1,5000,5001),TimeoutError(),page(2,1,5001)],[5000,5000,5000])):
             budget=Mock()
             opener=Mock(side_effect=responses+[page(1,1,1)])
             client=OpenDataClient("test",budget=budget,opener=opener,sleeper=lambda _: None,
-                                  status_page_size=5000,network_retry_timeout=60)
+                                  status_page_size=sizes[0],network_retry_timeout=60)
             batch=client.fetch_all("getChargerStatus",period=7)
             self.assertEqual((len(batch.items),batch.pages),(sizes[-1]+1,2))
             client.fetch_all("getChargerInfo")
