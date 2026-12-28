@@ -31,6 +31,38 @@ jobs:
           def gh(route,*args):
               return subprocess.check_output(['gh','api',route,*args],timeout=35)
           stamp=lambda s:dt.datetime.fromisoformat(s.replace('Z','+00:00')).timestamp()
+          # Prefer a verified deployment over an older Pages edge response.
+          # Never treat a dispatch as a native schedule or a successful job as proof.
+          proof_cache={}
+          def receipt(run):
+              key=(run['id'],run['run_attempt'])
+              if key in proof_cache:
+                  return proof_cache[key]
+              if run['conclusion']!='success': return None
+              base='repos/'+repo+'/actions/'
+              jobs=json.loads(gh(base+'runs/'+str(run['id'])+'/jobs?filter=latest&per_page=20'))['jobs']
+              deploy=next((j for j in jobs if j['name']=='deploy' and j['conclusion']=='success'),None)
+              if not deploy: return None
+              data=gh(base+'jobs/'+str(deploy['id'])+'/logs').decode('utf-8-sig','replace')
+              for line in reversed(data.splitlines()):
+                  start=line.find('{"day":')
+                  if start<0: continue
+                  try: row=json.loads(line[start:])
+                  except ValueError: continue
+                  if (row.get('run')==str(run['id']) and row.get('published') is True and
+                      row.get('outcome')=='success' and row.get('event')==run['event'] and
+                      row.get('originCalls',0)>0 and row.get('used',0)>=row['originCalls']):
+                      when=stamp(row['coverage'])
+                      if not stamp(run['created_at'])-60<=when<=time.time()+15:
+                          raise SystemExit('Unexpected published timestamp')
+                      proof_cache[key]=when
+                      print('Validated existing publication',run['id'],run['event'],row['coverage'])
+                      return when
+              return None
+          def checkpoint(runs,public):
+              verified=receipt(runs[0])
+              if verified is None: return public
+              return max(verified,public)
           started=stamp(json.loads(gh('repos/'+repo+'/actions/runs/'+os.environ['GITHUB_RUN_ID']))['created_at'])
           end=min(time.time()+300*60,started+25*3600)
           last=0
@@ -49,20 +81,23 @@ jobs:
                       if newest['event']!='workflow_dispatch' or len(runs)<2 or runs[1]['conclusion']!='success':
                           raise SystemExit('Collector failed repeatedly. Stop before spending more calls.')
                       print('One interrupted dispatch. Allow at most one recovery within the existing budget.')
-                  if all(r['event']=='schedule' and r['conclusion']=='success' for r in runs[:3]) and len(runs)>=3 and time.time()-stamp(newest['created_at'])<600:
+                  if all(r['event']=='schedule' and r['conclusion']=='success' for r in runs[:3]) and len(runs)>=3 and time.time()-stamp(newest['created_at'])<600 and all(receipt(r) for r in runs[:3]):
                       print('Three native schedules resumed. No fallback needed.')
                       break
                   with urlopen('https://softm.github.io/evchargingstation-worker/data/manifest.json?recovery='+str(int(time.time())),timeout=15) as r:
                       m=json.load(r)
                   assert m.get('totalStations',0)>0 and m.get('mode')=='snapshot'
-                  age=int(time.time()-stamp(m['statusCoverageAt']))
+                  when=checkpoint(runs,stamp(m['statusCoverageAt']))
+                  age=int(time.time()-when)
                   since=int(time.time()-max(last,stamp(newest['created_at'])))
                   if age>300 and since>=300:
-                      if newest['event']=='workflow_dispatch' and newest['conclusion']=='success' and age>600 and len(runs)>=2 and runs[1]['event']=='workflow_dispatch' and runs[1]['conclusion']=='success':
+                      if age>600 and len(runs)>=2 and all(r['event']=='workflow_dispatch' and r['conclusion']=='success' for r in runs[:2]):
                           raise SystemExit('Two dispatches without timely coverage. Stop for review.')
                       if json.loads(gh(path))['state']!='active':
                           raise SystemExit('The collector is no longer enabled.')
-                      if any(r['status']!='completed' for r in json.loads(gh(path+'/runs?branch=main&per_page=5'))['workflow_runs']):
+                      final=json.loads(gh(path+'/runs?branch=main&per_page=5'))['workflow_runs']
+                      if not final or final[0]['id']!=newest['id'] or any(r['status']!='completed' for r in final):
+                          time.sleep(25)
                           continue
                       last=time.time()
                       gh(path+'/dispatches','--method','POST','-f','ref=main','-f','inputs[collection_mode]=auto')
