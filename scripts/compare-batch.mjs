@@ -18,8 +18,14 @@ export function replayFailure(error,data){
   const reason=safeCodes.has(error?.code)?error.code:reasons.get(error?.message)||'REPLAY_FAILED';
   const rows=Array.isArray(data?.input)?data.input:[];
   const unique=new Set(rows.map(r=>JSON.stringify([r?.statId,r?.chgerId]))).size;
-  const failure={ok:false,reason,rows:rows.length,unique,duplicates:rows.length-unique};
-  if(reason==='STATUS_CONFLICT'&&Array.isArray(data?.before)){
+  return {ok:false,reason,rows:rows.length,unique,duplicates:rows.length-unique};
+}
+
+// Preserve the compact replayFailure contract. Only the collection receipt
+// needs the additional aggregate diagnostics.
+export function diagnoseFailure(error,data){
+  const failure=replayFailure(error,data);
+  if(failure.reason==='STATUS_CONFLICT'&&Array.isArray(data?.before)){
     try { failure.conflicts=conflictSummary(data); }
     catch { failure.diagnosticsUnavailable=true; }
   }
@@ -63,7 +69,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
       candidate.comparison=compare(data,groups);
     }
   }catch(error){
-    candidate.comparison=replayFailure(error,data);
+    candidate.comparison=diagnoseFailure(error,data);
   }finally{
     rmSync(path,{force:true});
     writeFileSync('.cache/ev-candidate.json',JSON.stringify(candidate));

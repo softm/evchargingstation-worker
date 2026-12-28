@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {compare,replayFailure} from '../scripts/compare-batch.mjs';
+import {compare,diagnoseFailure} from '../scripts/compare-batch.mjs';
 import {extendComparison} from '../scripts/gate.mjs';
 
 const groups={column:()=> 'g01',accepts:()=>true};
@@ -14,7 +14,7 @@ function failure(input,before=[baseline()]){
   let error;
   try {compare(data,groups)} catch(e){error=e}
   assert.equal(error?.code,'STATUS_CONFLICT');
-  const result=replayFailure(error,data);
+  const result=diagnoseFailure(error,data);
   assert.equal(result.ok,false);
   assert.equal(result.reason,'STATUS_CONFLICT');
   assert.doesNotMatch(JSON.stringify(result),/ANON|PRIVATE|2026|15:|raw/);
@@ -60,9 +60,9 @@ test('no personal or invalid fields in diagnostics and other errors retain origi
   const input=[change(),change('PRIVATE_STATUS','B')];
   const result=failure([change('2'),...input],[baseline(),baseline('B')]);
   assert.equal(result.conflicts.againstPrevious.chargers,0);
-  assert.deepEqual(replayFailure(new Error('PRIVATE'),{input}),{
+  assert.deepEqual(diagnoseFailure(new Error('PRIVATE'),{input}),{
     ok:false,reason:'REPLAY_FAILED',rows:2,unique:2,duplicates:0});
-  const broken=replayFailure({code:'STATUS_CONFLICT'},{input,before:[null]});
+  const broken=diagnoseFailure({code:'STATUS_CONFLICT'},{input,before:[null]});
   assert.equal(broken.diagnosticsUnavailable,true);
   assert.equal(broken.ok,false);
 });
