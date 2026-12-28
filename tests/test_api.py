@@ -273,6 +273,40 @@ class ParallelInventoryTests(unittest.TestCase):
 
 
 class BudgetTests(unittest.TestCase):
+    def test_bad_ledger_does_not_reset_or_make_a_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "budget.json"
+            for raw in ["{", "null", "{}", '{"date":"2026-10-19","calls":false}',
+                        '{"date":"2026-10-20","calls":100}', '{"date":"2026-10-19","calls":-1}']:
+                ledger.write_text(raw)
+                budget = CallBudget(ledger=ledger, clock=Clock())
+                opener = QueueOpener([])
+                with self.assertRaisesRegex(CollectionError, 'INVALID_LEDGER'):
+                    OpenDataClient("dummy", budget=budget, opener=opener).fetch_all("getChargerInfo")
+                self.assertEqual((ledger.read_text(), opener.requests, budget.used), (raw, [], 0))
+
+    def test_missing_or_regressing_ledger_in_same_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / "budget.json"
+            budget = CallBudget(ledger=ledger, clock=Clock())
+            budget.consume()
+            ledger.unlink()
+            with self.assertRaisesRegex(CollectionError, 'INVALID_LEDGER'):
+                budget.consume()
+            atomic_json(ledger, {"date": "2026-10-19", "calls": 0})
+            with self.assertRaisesRegex(CollectionError, 'INVALID_LEDGER'):
+                budget.consume()
+
+    def test_attempts_separate_initial_requests_and_retries(self):
+        opener = QueueOpener([TimeoutError(), payload([row()]), payload([])])
+        client = OpenDataClient("dummy", opener=opener, sleeper=lambda _: None)
+        client.fetch_all("getChargerInfo")
+        client.fetch_all("getChargerStatus", period=2)
+        self.assertEqual(client.budget.attempts, {"getChargerInfo": 2, "getChargerStatus": 1})
+        self.assertEqual((client.budget.used, client.budget.retries), (3, 1))
+        client.budget.reset_run()
+        self.assertEqual((client.budget.attempts, client.budget.retries), ({}, 0))
+
     def test_run_and_persisted_daily_limits_include_failed_attempts(self):
         clock = Clock()
         with tempfile.TemporaryDirectory() as directory:
@@ -411,6 +445,7 @@ class CollectorTests(unittest.TestCase):
     def test_full_catches_up_changes_before_publishing(self):
         result = self.slow_inventory([row(stat="3", statUpdDt="20261019090300")])
         self.assertEqual((result["catchUp"], result["calls"]), ("ok", 2))
+        self.assertEqual((result["inventoryPages"], result["statusPages"], result["pages"]), (1, 1, 2))
         self.assertEqual(self.manifest()["statusCoverageAt"], "2026-10-19T00:04:00Z")
         self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "3")
 

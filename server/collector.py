@@ -430,6 +430,7 @@ class Collector:
                 # A long inventory scan can spend most of the freshness window
                 # before Pages is built. Catch up once within the same budget.
                 pages = batch.pages
+                inventory_pages = batch.pages if operation.startswith("full") else 0
                 catch_up = None
                 if (self.catch_up_enabled and operation.startswith("full")
                         and (self.adaptive_period or batch.completed_at - batch.started_at >= timedelta(minutes=2))
@@ -454,4 +455,10 @@ class Collector:
                     # No public files or coverage timestamp change on failure.
                     atomic_json(self.state_path, {**previous, "needsFullRefresh": True})
                 raise
-            return {"status": "ok", "operation": operation, "calls": self.client.budget.used, "pages": pages, "catchUp": catch_up, "totalStations": manifest["totalStations"], "totalChargers": manifest["totalChargers"], "generatedAt": manifest["generatedAt"]}
+            return {
+                "status": "ok", "operation": operation, "calls": self.client.budget.used,
+                "pages": pages, "catchUp": catch_up,
+                "inventoryPages": inventory_pages, "statusPages": pages - inventory_pages,
+                "totalStations": manifest["totalStations"], "totalChargers": manifest["totalChargers"],
+                "generatedAt": manifest["generatedAt"],
+            }
