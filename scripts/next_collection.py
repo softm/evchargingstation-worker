@@ -13,6 +13,25 @@ WORKFLOW = 'repos/'+REPO+'/actions/workflows/collect-and-deploy.yml'
 def gh(*args):
     return subprocess.check_output(['gh','api',*args],timeout=25)
 
+def retry_outputs(result, prior_failure):
+    """Called only after a failed auto collection and a successful ledger save."""
+    if result.get('status') != 'error':
+        return {}
+    # Only getChargerInfo reports this error. Never reuse a partial inventory.
+    # Allow one fresh auto run at normal backoff; do not chain inventory retries.
+    if result.get('code') == 'INCONSISTENT_PAGES' and not prior_failure:
+        return {'retry': 'true', 'inventory_retry': 'true'}
+    if result.get('code') != 'NETWORK_ERROR':
+        return {}
+    outputs = {'retry': 'true'}
+    try:
+        stamp = dt.datetime.fromisoformat(result.get('attemptedAt', ''))
+        if stamp.tzinfo is not None:
+            outputs['failed_at'] = stamp.isoformat()
+    except (TypeError, ValueError):
+        pass  # Retain the original network backoff without a trusted clock.
+    return outputs
+
 def retry_due(current, failed_at, prior_failure, retry_coverage=None):
     try:
         stamp = dt.datetime.fromisoformat(failed_at)
