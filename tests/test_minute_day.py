@@ -19,6 +19,10 @@ class Verification(TestCase):
             copy[288] = dict(samples[288], **patch)
             self.assertFalse(summary(copy, 300)['passed'])
 
+    def test_parallel_shadow_allowances(self):
+        self.assertEqual(RESERVE, 1441 * (3 + 6 + 6))
+        self.assertEqual(ceiling(30000, '2026-12-30'), 8385)
+
     def test_both_kst_days_only(self):
         for day in ['2026-12-29','2026-12-30']:
             self.assertEqual(ceiling(30000, day) + RESERVE, 30000)

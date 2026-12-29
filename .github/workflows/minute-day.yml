@@ -1,4 +1,4 @@
-name: EV minute 24h recovery
+name: EV minute 24h correction audit
 on:
   push:
     branches: [main]
@@ -6,13 +6,13 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ev-one-day-shadow-v2
+  group: ev-one-day-shadow-audit-v3
   cancel-in-progress: false
 jobs:
   s0:
     if: >-
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, '[ev-recovery-20261229]') &&
+      contains(github.event.head_commit.message, '[ev-audit-20261229]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -54,7 +54,7 @@ jobs:
     needs: s0
     if: >-
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, '[ev-recovery-20261229]') &&
+      contains(github.event.head_commit.message, '[ev-audit-20261229]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -94,7 +94,7 @@ jobs:
     needs: s1
     if: >-
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, '[ev-recovery-20261229]') &&
+      contains(github.event.head_commit.message, '[ev-audit-20261229]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -134,7 +134,7 @@ jobs:
     needs: s2
     if: >-
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, '[ev-recovery-20261229]') &&
+      contains(github.event.head_commit.message, '[ev-audit-20261229]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -174,7 +174,7 @@ jobs:
     needs: s3
     if: >-
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, '[ev-recovery-20261229]') &&
+      contains(github.event.head_commit.message, '[ev-audit-20261229]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest

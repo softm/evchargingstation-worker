@@ -19,8 +19,9 @@ ROOT = Path('.minute-shadow')
 LAST = 1440
 WIDTH = 288
 SLOT_LIMIT = 6
-# Existing run #52483549945 has its own three-call allowance.
-RESERVE = (LAST + 1) * (3 + SLOT_LIMIT)
+# Two earlier measurements remain live on their original SHAs.
+# Maximum per minute: original 3, recovery 6, correction audit 6.
+RESERVE = (LAST + 1) * (3 + 6 + SLOT_LIMIT)
 DATES = ('2026-12-29', '2026-12-30')
 
 
@@ -173,7 +174,7 @@ def main():
     ROOT.mkdir(exist_ok=True)
     if part == 0:
         ctx = initial(int(os.environ['DAY_LIMIT']))
-        ctx['anchor'] = int(time.time()+37)//60*60+25
+        ctx['anchor'] = int(time.time()+52)//60*60+10
     else:
         ctx = read(ROOT, dict(name='checkpoint.gz', sha256=os.environ['PREVIOUS']))
     first = part*WIDTH
@@ -189,6 +190,9 @@ def main():
             audit = Observation(history, slot)
             item = sample(ctx, slot, client, Path(tmp), audit)
             audit.finish(item)
+            if audit.created or audit.pending:
+                # Permit live inspection without disclosing individual IDs in logs.
+                print('EV correction counts', slot, json.dumps(counts(history)), flush=True)
             if audit.created or audit.pending or slot == first:
                 atomic_json(Path('minute-corrections.json'), dict(
                     schema=1, run=ctx['run'], sha=ctx['sha'], generation=ctx['generation'],
