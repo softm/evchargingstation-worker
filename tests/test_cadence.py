@@ -134,3 +134,30 @@ class CadenceTest(TestCase):
         index['generation'] = 'another'
         with self.assertRaisesRegex(CollectionError, 'BAD_BASE'):
             replay(self.path, index)
+
+
+class MinuteFiveTest(TestCase):
+    def run_samples(self, events):
+        from scripts.minute_five import collect
+        sim = Sim(events)
+        coverage = iso(sim.start-timedelta(seconds=5))
+        original = row('2', 0)
+        base = project([original])
+        snapshot = dict(statusCoverageAt=coverage, rows={next(iter(base)): original})
+        with TemporaryDirectory() as folder:
+            return collect(sim, Path(folder), base, 'one', coverage, snapshot=snapshot,
+                           now=sim.now, clock=lambda: sim.t, sleep=sim.sleep)
+
+    def test_five_real_requests_without_drift(self):
+        result = self.run_samples([(delay, [row('3', 12)]) for delay in (1, 9, 6, 2, 3)])
+        self.assertEqual([s['offset'] for s in result['samples']], [0, 60, 120, 180, 240])
+        self.assertTrue(result['complete'])
+        self.assertFalse(result['published'])
+        self.assertEqual(result['reference']['compared'], 1)
+
+    def test_conflict_and_network_errors_stop_early(self):
+        for event, code in [((1, [row('3', 0)]), 'STATUS_CONFLICT'),
+                            ((2, None), 'NETWORK_ERROR'), ((61, []), 'SLOT_OVERRUN')]:
+            result = self.run_samples([event])
+            self.assertFalse(result['complete'])
+            self.assertEqual(result['samples'][0]['error'], code)

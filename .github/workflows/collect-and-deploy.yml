@@ -9,6 +9,10 @@ on:
         description: Run a bounded 30 s and 60 s comparison using the same inputs
         type: boolean
         default: false
+      minute_five:
+        description: Collect five status batches at 60 second intervals without publishing them
+        type: boolean
+        default: false
       network_retry:
         description: An earlier run encountered a transport failure
         type: boolean
@@ -277,10 +281,10 @@ jobs:
       github.run_attempt == '1' && vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions') &&
       needs.build.outputs.primary_calls != '' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.compare_cadence == true) ||
+      ((github.event_name == 'workflow_dispatch' && (inputs.compare_cadence == true || inputs.minute_five == true)) ||
       (github.event_name == 'push' && contains(github.event.head_commit.message, '[ev-cadence]')))
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -300,15 +304,21 @@ jobs:
       - name: Require the current ledger after a production collection
         if: needs.build.outputs.mode != 'skip' && steps.restore_probe.outputs.cache-hit != 'true'
         run: exit 1
-      - name: Compare two minute intervals using five samples
+      - name: Collect five minute samples or compare 30 and 60 seconds
         id: probe
-        timeout-minutes: 4
+        timeout-minutes: 7
         env:
+          MINUTE_FIVE: ${{ (github.event_name == 'workflow_dispatch' && inputs.minute_five == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[minute-five]')) }}
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
           MAX_API_CALLS_PER_RUN: ${{ vars.MAX_API_CALLS_PER_RUN || '100' }}
           MAX_API_CALLS_PER_DAY: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
           PRIMARY_CALLS: ${{ needs.build.outputs.primary_calls }}
-        run: python -m scripts.cadence
+        run: |
+          if [ "$MINUTE_FIVE" = true ]; then
+            python -m scripts.minute_five
+          else
+            python -m scripts.cadence
+          fi
       - name: Preserve measured calls in the same ledger without publishing trial data
         if: always() && (steps.probe.outcome == 'success' || steps.probe.outcome == 'failure')
         uses: actions/cache/save@v6.1.0
