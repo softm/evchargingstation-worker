@@ -163,8 +163,19 @@ class MinuteFiveTest(TestCase):
         self.assertEqual(result['reference']['different'], 0)
         self.assertFalse(result['published'])
 
-    def test_network_and_timing_errors_stop_early(self):
-        for event, code in [((2, None), 'NETWORK_ERROR'), ((61, []), 'SLOT_OVERRUN')]:
+    def test_network_outage_keeps_clock_and_rejects_incomplete_run(self):
+        for slot in range(5):
+            events = [(1, [row('3', 12)])] * 5
+            events[slot] = (40, None)
+            result = self.run_samples(events)
+            self.assertFalse(result['complete'])
+            self.assertEqual(result['samples'][slot]['error'], 'NETWORK_ERROR')
+            self.assertEqual([s['offset'] for s in result['samples']], [0, 60, 120, 180, 240])
+            self.assertTrue(result['replayed'])
+        self.assertFalse(self.run_samples([(40, None)] * 5)['replayed'])
+
+    def test_overrun_stops_early(self):
+        for event, code in [((61, []), 'SLOT_OVERRUN')]:
             result = self.run_samples([event])
             self.assertFalse(result['complete'])
             self.assertEqual(result['samples'][0]['error'], code)

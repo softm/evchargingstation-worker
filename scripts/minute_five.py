@@ -18,6 +18,7 @@ def collect(client, folder, base, generation, coverage, *, snapshot, now=utcnow,
     samples = []
     report = dict(mode='minute-five', generation=generation, samples=samples,
                   complete=False, replayed=False, published=False, requiresReview=False)
+    last_slot = None
     anchor = clock()
     for i in range(5):
         target = anchor + 60 * i
@@ -38,7 +39,7 @@ def collect(client, folder, base, generation, coverage, *, snapshot, now=utcnow,
             if batches:
                 gap = (batch.started_at-batches[-1].started_at).total_seconds()
                 sample['intervalSeconds'] = gap
-                require(abs(gap-60) < 2, 'INTERVAL_MISSED')
+                require(abs(gap-60*(i-last_slot)) < 2, 'INTERVAL_MISSED')
             # As in the production merger, preserve arrival order on timestamp ties.
             # Keep these observations separate from newer rows for replay and review.
             corrections = {}
@@ -48,20 +49,27 @@ def collect(client, folder, base, generation, coverage, *, snapshot, now=utcnow,
                 report['requiresReview'] = True
             index, size = advance(folder, index, state, changes, sample['at'], corrections)
             batches.append(batch)
+            last_slot = i
             elapsed = clock()-started
             sample.update(delta=len(changes), bytes=size, readySeconds=round(elapsed, 3))
             require(elapsed < 60, 'SLOT_OVERRUN')
             sample['ok'] = True
         except CollectionError as exc:
             sample['error'] = exc.code
+            # Keep the original minute clock. Never count a recovered window
+            # as evidence that the failed minute itself succeeded.
+            if exc.code == 'NETWORK_ERROR' and clock()-started < 60:
+                continue
             return report
         finally:
             print('EV minute', json.dumps(sample), flush=True)
+    if not batches:
+        return report
     restored = replay(folder, json.loads((folder/'60.json').read_text()))
     require(restored == state, 'REPLAY_FAILED')
     report['replayed'] = True
     report['reference'] = compare_reference(folder, snapshot, batches, restored)
-    report['complete'] = report['reference']['different'] == 0
+    report['complete'] = len(batches) == 5 and report['reference']['different'] == 0
     return report
 
 

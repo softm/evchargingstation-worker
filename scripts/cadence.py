@@ -245,8 +245,10 @@ def main(run_trial=trial):
     spent = int(os.environ['PRIMARY_CALLS'])
     require(0 <= spent < limit and daily > limit, 'NO_HEADROOM')
     budget = CallBudget(per_run=min(15, limit-spent), per_day=daily-limit, ledger=ledger)
+    options = (dict(retries=0, timeout=18) if run_trial is trial else
+               dict(retries=2, timeout=18, status_page_size=9999, network_retry_timeout=14))
     client = TimedClient(os.environ['DATA_GO_KR_SERVICE_KEY'], budget=budget,
-                            page_size=9999, retries=0 if run_trial is trial else 1, timeout=18)
+                         page_size=9999, **options)
     snapshot = json.loads((cache/'state.json').read_bytes())
     require(snapshot.get('schemaVersion') == 1 and snapshot.get('rows')
             and not snapshot.get('needsFullRefresh'), 'BASE_REQUIRED')
