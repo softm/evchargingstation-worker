@@ -8,13 +8,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scripts.cadence import compare_reference, delta, project, read, require, save, window
-from server.client import CallBudget, CollectionError, KST, OpenDataClient, iso, utcnow
+from server.client import Batch, CallBudget, CollectionError, KST, iso, utcnow
+from server.collector import record_key
+from scripts.status_recovery import ShadowClient, complete_feed, resolve
 from server.collector import parse_iso, text, timestamp
 
 ROOT = Path('.minute-shadow')
 LAST = 1440
 WIDTH = 288
-RESERVE = (LAST + 1) * 3
+SLOT_LIMIT = 6
+# Existing run #52483549945 has its own three-call allowance.
+RESERVE = (LAST + 1) * (3 + SLOT_LIMIT)
 DATES = ('2026-12-29', '2026-12-30')
 
 
@@ -79,6 +83,65 @@ def initial(limit):
                 samples=[], sha=os.environ['GITHUB_SHA'], run=os.environ['GITHUB_RUN_ID'])
 
 
+def ingest(ctx, client, batch, folder, deadline, metrics, prior):
+    rows = ctx['rows']
+    try:
+        additions = resolve(client, rows, batch, deadline, metrics)
+    except CollectionError as exc:
+        # Check the known subset, but never certify this minute or move the
+        # complete checkpoint when even one identity remains unresolved.
+        known = [r for r in batch.items if record_key(r) in rows]
+        if known:
+            partial = Batch(known, batch.started_at, batch.completed_at, len(known), batch.pages)
+            metrics['partial'] = check_batch(folder, rows, partial, prior)
+        metrics['unresolved'] = len(batch.items)-len(known)
+        raise
+    staged = {k: rows[k] for k in map(record_key, batch.items) if k in rows}
+    staged.update(additions)
+    metrics.update(check_batch(folder, staged, batch, prior))
+    rows.update(staged)
+
+
+def collect_slot(ctx, client, folder, deadline, result):
+    # Capture the current two-minute slice first. A previous bad page must
+    # never make the next scheduled national request larger.
+    prior = parse_iso(ctx['coverage'])
+    require(prior and utcnow() >= prior, 'CLOCK_REVERSED')
+    result.update(start=time.time(), period=2)
+    batch = complete_feed(client, 2, deadline, result)
+    result.update(batchStart=batch.started_at.timestamp(), end=batch.completed_at.timestamp(),
+                  rows=len(batch.items), pages=batch.pages)
+    covered = (batch.completed_at-prior).total_seconds() <= 120
+    if not covered:
+        recovery = result['recovery'] = {}
+        try:
+            age = (utcnow()-prior).total_seconds()
+            require(age < 600, 'STATUS_GAP')
+            period = recovery['period'] = window(age)
+            bridge = complete_feed(client, period, deadline, recovery)
+            require((bridge.completed_at-prior).total_seconds() <= period*60, 'STATUS_GAP')
+            recovery.update(rows=len(bridge.items), pages=bridge.pages,
+                            start=bridge.started_at.timestamp(), end=bridge.completed_at.timestamp())
+            # The bridge was observed later. Apply the two batches in arrival
+            # order, using only the complete bridge to certify the interval.
+        except CollectionError as exc:
+            recovery['error'] = exc.code
+            ingest(ctx, client, batch, folder, deadline, result, iso(batch.started_at))
+            # Measure subsequent minutes independently. Preserve the broken
+            # interval and never label the old checkpoint as recovered.
+            ctx.setdefault('breaks', []).append([ctx['coverage'], iso(batch.started_at)])
+            ctx['coverage'] = iso(batch.started_at)
+            raise
+    ingest(ctx, client, batch, folder, deadline, result,
+           ctx['coverage'] if covered else iso(batch.started_at))
+    if covered:
+        ctx['coverage'] = iso(batch.started_at)
+    else:
+        ingest(ctx, client, bridge, folder, deadline, recovery, ctx['coverage'])
+        result['corrections'] += recovery['corrections']
+        ctx['coverage'] = iso(bridge.started_at)
+
+
 def sample(ctx, slot, client, folder):
     target = ctx['anchor'] + slot*60
     time.sleep(max(0, target-time.time()))
@@ -89,21 +152,7 @@ def sample(ctx, slot, client, folder):
     if result['kst'] not in DATES:
         return dict(result, error='OUTSIDE_BUDGET_DATES')
     try:
-        prior = parse_iso(ctx['coverage'])
-        age = (utcnow()-prior).total_seconds()
-        require(age >= 0, 'CLOCK_REVERSED')
-        period = window(age) if age < 600 else 2
-        result.update(start=time.time(), period=period)
-        batch = client.fetch_all('getChargerStatus', period=period)
-        result.update(start=batch.started_at.timestamp(), end=batch.completed_at.timestamp(),
-                      rows=len(batch.items), pages=batch.pages)
-        require(batch.items, 'EMPTY_NATIONAL_STATUS')
-        covered = (batch.completed_at-prior).total_seconds() <= period*60
-        # After a gap, still measure the remaining slots but never pass this run.
-        prior_stamp = ctx['coverage'] if covered else iso(batch.started_at)
-        result.update(check_batch(folder, ctx['rows'], batch, prior_stamp))
-        ctx['coverage'] = iso(batch.started_at)
-        require(covered, 'STATUS_GAP')
+        collect_slot(ctx, client, folder, target+60, result)
         require(abs(result['start']-target) < 2, 'SLOT_MISSED')
         require(time.time() < target+60, 'SLOT_OVERRUN')
         result['ok'] = True
@@ -119,7 +168,7 @@ def main():
     ROOT.mkdir(exist_ok=True)
     if part == 0:
         ctx = initial(int(os.environ['DAY_LIMIT']))
-        ctx['anchor'] = int(time.time())+2
+        ctx['anchor'] = int(time.time()+37)//60*60+25
     else:
         ctx = read(ROOT, dict(name='checkpoint.gz', sha256=os.environ['PREVIOUS']))
     first = part*WIDTH
@@ -128,9 +177,9 @@ def main():
     print('EV shadow anchor', ctx['anchor'], ctx['generation'], 'part', part, flush=True)
     with TemporaryDirectory() as tmp:
         for slot in range(first, first+WIDTH+int(part==4)):
-            client = OpenDataClient(os.environ['DATA_GO_KR_SERVICE_KEY'], budget=CallBudget(3, 3),
-                                    page_size=9999, status_page_size=9999, timeout=18,
-                                    retries=2, network_retry_timeout=14)
+            client = ShadowClient(os.environ['DATA_GO_KR_SERVICE_KEY'], budget=CallBudget(SLOT_LIMIT, SLOT_LIMIT),
+                                    page_size=9999, status_page_size=9999, timeout=12,
+                                    retries=1, network_retry_timeout=10)
             item = sample(ctx, slot, client, Path(tmp))
             ctx['samples'].append(item)
             print('EV shadow sample', json.dumps(item), flush=True)
