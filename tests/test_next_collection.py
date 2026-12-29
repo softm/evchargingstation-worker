@@ -112,6 +112,9 @@ class SuccessorTests(unittest.TestCase):
         from scripts.next_collection import retry_outputs
         failure = dict(status="error", code="INCONSISTENT_PAGES",
                        attemptedAt="2026-01-01T00:02:14Z")
+        incomplete = dict(failure, code="INCOMPLETE_PAGE")
+        self.assertEqual(retry_outputs(incomplete, False), {"retry": "true", "inventory_retry": "true"})
+        self.assertEqual(retry_outputs(incomplete, True), {})
         outputs = retry_outputs(failure, prior_failure=False)
         self.assertEqual(outputs, {"retry": "true", "inventory_retry": "true"})
         options = dict(retry=outputs["retry"] == "true", failed_at=outputs.get("failed_at"),
