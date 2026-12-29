@@ -235,7 +235,7 @@ class TimedClient(OpenDataClient):
             self.page_seconds.append(round(time.monotonic()-start, 3))
 
 
-def main():
+def main(run_trial=trial):
     cache = Path('.cache/evchargingstation')
     ledger = cache / 'budget.json'
     require(ledger.is_file(), 'NO_LEDGER')
@@ -256,7 +256,7 @@ def main():
             for k,r in snapshot['rows'].items() if text(r.get('delYn')).upper() != 'Y'}
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            report = trial(client, Path(tmp), base, generation, coverage, snapshot=snapshot)
+            report = run_trial(client, Path(tmp), base, generation, coverage, snapshot=snapshot)
         report['calls'] = budget.used
         print('EV cadence result', json.dumps(report), flush=True)
         atomic_json(Path('cadence-summary.json'), report)
