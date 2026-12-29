@@ -3,6 +3,7 @@ import json
 import sys
 import time
 
+from scripts.correction_history import Observation, counts
 from scripts.cadence import (advance, compare_reference, delta, main, project,
                              replay, require, save, window)
 from server.client import CollectionError, iso, utcnow
@@ -19,8 +20,10 @@ def collect(client, folder, base, generation, coverage, *, snapshot, now=utcnow,
     report = dict(mode='minute-five', generation=generation, samples=samples,
                   complete=False, replayed=False, published=False, requiresReview=False)
     last_slot = None
+    history = report['correctionHistory'] = []
     anchor = clock()
     for i in range(5):
+        audit = Observation(history, i)
         target = anchor + 60 * i
         sleep(max(0, target - clock()))
         started = clock()
@@ -43,7 +46,9 @@ def collect(client, folder, base, generation, coverage, *, snapshot, now=utcnow,
             # As in the production merger, preserve arrival order on timestamp ties.
             # Keep these observations separate from newer rows for replay and review.
             corrections = {}
-            changes = delta(state, project(batch.items), corrections)
+            incoming = project(batch.items)
+            changes = delta(state, incoming, corrections)
+            audit.record(batch, state, incoming, corrections, 'primary')
             sample['sameTimestampCorrections'] = len(corrections)
             if corrections:
                 report['requiresReview'] = True
@@ -62,6 +67,8 @@ def collect(client, folder, base, generation, coverage, *, snapshot, now=utcnow,
                 continue
             return report
         finally:
+            audit.finish(sample)
+            report['auditCounts'] = counts(history)
             print('EV minute', json.dumps(sample), flush=True)
     if not batches:
         return report

@@ -39,6 +39,13 @@ jobs:
           DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
         run: python3 -m scripts.minute_day
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('minute-corrections.json') != ''
+        with:
+          name: minute-corrections-${{ github.job }}
+          path: minute-corrections.json
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/cache/save@v6.1.0
         with:
           path: .minute-shadow
@@ -72,6 +79,13 @@ jobs:
           PREVIOUS: ${{ needs.s0.outputs.digest }}
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
         run: python3 -m scripts.minute_day
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('minute-corrections.json') != ''
+        with:
+          name: minute-corrections-${{ github.job }}
+          path: minute-corrections.json
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/cache/save@v6.1.0
         with:
           path: .minute-shadow
@@ -105,6 +119,13 @@ jobs:
           PREVIOUS: ${{ needs.s1.outputs.digest }}
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
         run: python3 -m scripts.minute_day
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('minute-corrections.json') != ''
+        with:
+          name: minute-corrections-${{ github.job }}
+          path: minute-corrections.json
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/cache/save@v6.1.0
         with:
           path: .minute-shadow
@@ -138,6 +159,13 @@ jobs:
           PREVIOUS: ${{ needs.s2.outputs.digest }}
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
         run: python3 -m scripts.minute_day
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('minute-corrections.json') != ''
+        with:
+          name: minute-corrections-${{ github.job }}
+          path: minute-corrections.json
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/cache/save@v6.1.0
         with:
           path: .minute-shadow
@@ -171,6 +199,13 @@ jobs:
           PREVIOUS: ${{ needs.s3.outputs.digest }}
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
         run: python3 -m scripts.minute_day
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('minute-corrections.json') != ''
+        with:
+          name: minute-corrections-${{ github.job }}
+          path: minute-corrections.json
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:

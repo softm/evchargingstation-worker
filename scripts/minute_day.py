@@ -7,6 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from scripts.correction_history import Observation, counts
+from server.client import atomic_json
 from scripts.cadence import compare_reference, delta, project, read, require, save, window
 from server.client import Batch, CallBudget, CollectionError, KST, iso, utcnow
 from server.collector import record_key
@@ -27,13 +29,14 @@ def ceiling(limit, day):
     return limit - RESERVE if day in DATES and limit > RESERVE + 100 else limit
 
 
-def check_batch(folder, rows, batch, coverage):
+def check_batch(folder, rows, batch, coverage, audit=None, source='primary'):
     require(batch.total_count == len(batch.items), 'PAGE_MISMATCH')
     incoming = project(batch.items)
     require(incoming.keys() <= rows.keys(), 'NEW_CHARGER')
     old = {key: rows[key] for key in incoming}
     state = {key: [timestamp(r['statUpdDt']) or '', r['stat'], r['busiId']]
              for key, r in old.items()}
+    before = state.copy()
     fixes = {}
     changes = delta(state, incoming, fixes)
     patch = save(folder, 'patch.gz', [changes, fixes])
@@ -43,6 +46,8 @@ def check_batch(folder, rows, batch, coverage):
         state.update(edits)
     comparison = compare_reference(folder, dict(statusCoverageAt=coverage, rows=old), [batch], state)
     require(comparison['different'] == 0, 'REFERENCE_MISMATCH')
+    if audit is not None:
+        audit.record(batch, before, incoming, fixes, source)
     for key in changes.keys() | fixes.keys():
         stamp, status, owner = state[key]
         rows[key] = dict(statUpdDt=parse_iso(stamp).astimezone(KST).strftime('%Y%m%d%H%M%S'),
@@ -83,7 +88,7 @@ def initial(limit):
                 samples=[], sha=os.environ['GITHUB_SHA'], run=os.environ['GITHUB_RUN_ID'])
 
 
-def ingest(ctx, client, batch, folder, deadline, metrics, prior):
+def ingest(ctx, client, batch, folder, deadline, metrics, prior, audit=None, source='primary'):
     rows = ctx['rows']
     try:
         additions = resolve(client, rows, batch, deadline, metrics)
@@ -93,16 +98,16 @@ def ingest(ctx, client, batch, folder, deadline, metrics, prior):
         known = [r for r in batch.items if record_key(r) in rows]
         if known:
             partial = Batch(known, batch.started_at, batch.completed_at, len(known), batch.pages)
-            metrics['partial'] = check_batch(folder, rows, partial, prior)
+            metrics['partial'] = check_batch(folder, rows, partial, prior, audit, source)
         metrics['unresolved'] = len(batch.items)-len(known)
         raise
     staged = {k: rows[k] for k in map(record_key, batch.items) if k in rows}
     staged.update(additions)
-    metrics.update(check_batch(folder, staged, batch, prior))
+    metrics.update(check_batch(folder, staged, batch, prior, audit, source))
     rows.update(staged)
 
 
-def collect_slot(ctx, client, folder, deadline, result):
+def collect_slot(ctx, client, folder, deadline, result, audit=None):
     # Capture the current two-minute slice first. A previous bad page must
     # never make the next scheduled national request larger.
     prior = parse_iso(ctx['coverage'])
@@ -126,23 +131,23 @@ def collect_slot(ctx, client, folder, deadline, result):
             # order, using only the complete bridge to certify the interval.
         except CollectionError as exc:
             recovery['error'] = exc.code
-            ingest(ctx, client, batch, folder, deadline, result, iso(batch.started_at))
+            ingest(ctx, client, batch, folder, deadline, result, iso(batch.started_at), audit)
             # Measure subsequent minutes independently. Preserve the broken
             # interval and never label the old checkpoint as recovered.
             ctx.setdefault('breaks', []).append([ctx['coverage'], iso(batch.started_at)])
             ctx['coverage'] = iso(batch.started_at)
             raise
     ingest(ctx, client, batch, folder, deadline, result,
-           ctx['coverage'] if covered else iso(batch.started_at))
+           ctx['coverage'] if covered else iso(batch.started_at), audit)
     if covered:
         ctx['coverage'] = iso(batch.started_at)
     else:
-        ingest(ctx, client, bridge, folder, deadline, recovery, ctx['coverage'])
+        ingest(ctx, client, bridge, folder, deadline, recovery, ctx['coverage'], audit, 'recovery')
         result['corrections'] += recovery['corrections']
         ctx['coverage'] = iso(bridge.started_at)
 
 
-def sample(ctx, slot, client, folder):
+def sample(ctx, slot, client, folder, audit=None):
     target = ctx['anchor'] + slot*60
     time.sleep(max(0, target-time.time()))
     tick = time.time()
@@ -152,7 +157,7 @@ def sample(ctx, slot, client, folder):
     if result['kst'] not in DATES:
         return dict(result, error='OUTSIDE_BUDGET_DATES')
     try:
-        collect_slot(ctx, client, folder, target+60, result)
+        collect_slot(ctx, client, folder, target+60, result, audit)
         require(abs(result['start']-target) < 2, 'SLOT_MISSED')
         require(time.time() < target+60, 'SLOT_OVERRUN')
         result['ok'] = True
@@ -180,7 +185,14 @@ def main():
             client = ShadowClient(os.environ['DATA_GO_KR_SERVICE_KEY'], budget=CallBudget(SLOT_LIMIT, SLOT_LIMIT),
                                     page_size=9999, status_page_size=9999, timeout=12,
                                     retries=1, network_retry_timeout=10)
-            item = sample(ctx, slot, client, Path(tmp))
+            history = ctx.setdefault('correctionHistory', [])
+            audit = Observation(history, slot)
+            item = sample(ctx, slot, client, Path(tmp), audit)
+            audit.finish(item)
+            if audit.created or audit.pending or slot == first:
+                atomic_json(Path('minute-corrections.json'), dict(
+                    schema=1, run=ctx['run'], sha=ctx['sha'], generation=ctx['generation'],
+                    lastAuditSlot=slot, counts=counts(history), events=history))
             ctx['samples'].append(item)
             print('EV shadow sample', json.dumps(item), flush=True)
     if part != 4:
@@ -188,6 +200,9 @@ def main():
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
             print('digest='+digest, file=out)
     report = summary(ctx['samples'], ctx['anchor'])
+    report['auditCounts'] = counts(ctx['correctionHistory'])
+    if ctx['correctionHistory']:
+        report['passed'] = False
     report['kstCalls'] = {day: sum(s['calls'] for s in ctx['samples'] if s['kst']==day) for day in DATES}
     report['handoffGaps'] = [round(ctx['samples'][n]['start'] - ctx['samples'][n-1]['start'], 3)
                               if all('start' in s for s in ctx['samples'][n-1:n+1]) else None
