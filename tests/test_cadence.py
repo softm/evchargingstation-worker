@@ -158,6 +158,8 @@ class MinuteFiveTest(TestCase):
     def test_equal_timestamp_needs_review_and_matches_production_replay(self):
         result = self.run_samples([(1, [row(code, 0)]) for code in '33233'])
         self.assertTrue(result['requiresReview'])
+        self.assertEqual(result['auditCounts'], {'conflict': 2, 'pending': 1})
+        self.assertEqual(result['correctionHistory'][0]['statUpdDt'], '20261228120000')
         self.assertEqual([s['sameTimestampCorrections'] for s in result['samples']], [1, 0, 1, 1, 0])
         self.assertTrue(result['replayed'])
         self.assertEqual(result['reference']['different'], 0)

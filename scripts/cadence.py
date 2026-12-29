@@ -260,7 +260,8 @@ def main(run_trial=trial):
         with tempfile.TemporaryDirectory() as tmp:
             report = run_trial(client, Path(tmp), base, generation, coverage, snapshot=snapshot)
         report['calls'] = budget.used
-        print('EV cadence result', json.dumps(report), flush=True)
+        public = {k: v for k, v in report.items() if k != 'correctionHistory'}
+        print('EV cadence result', json.dumps(public), flush=True)
         atomic_json(Path('cadence-summary.json'), report)
         return 0 if report['complete'] else 1
     finally:
