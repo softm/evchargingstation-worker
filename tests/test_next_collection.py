@@ -108,6 +108,35 @@ class SuccessorTests(unittest.TestCase):
             self.assertFalse(dest.exists())
             export_status_checkpoint(root,attempts,dest)
             self.assertEqual(dest.read_text(),'retry_coverage=2026-01-01T00:00:00+00:00\n')
+    def test_inventory_drift_yields_to_schedule_and_cannot_loop(self):
+        from scripts.next_collection import retry_outputs
+        failure = dict(status="error", code="INCONSISTENT_PAGES",
+                       attemptedAt="2026-01-01T00:02:14Z")
+        outputs = retry_outputs(failure, prior_failure=False)
+        self.assertEqual(outputs, {"retry": "true", "inventory_retry": "true"})
+        options = dict(retry=outputs["retry"] == "true", failed_at=outputs.get("failed_at"),
+                       prior_failure=outputs["inventory_retry"] == "true")
+        status, calls, wait = self.exercise(**options)
+        self.assertEqual((status, len(calls), wait), ("requested", 1, [275]))
+        self.assertIn("inputs[network_retry]=true", calls[0])
+        self.assertIn("inputs[collection_mode]=auto", calls[0])
+        self.assertEqual(self.exercise(other="queued", **options)[1], [])
+        self.assertEqual(retry_outputs(failure, prior_failure=True), {})
+        for code in ("INVALID_LEDGER", "DAILY_BUDGET_EXCEEDED", "RUN_BUDGET_EXCEEDED",
+                     "STATUS_CONFLICT", "DUPLICATE_INVENTORY", "COLLECTION_FAILED"):
+            self.assertEqual(retry_outputs(dict(failure, code=code), False), {})
+        self.assertEqual(retry_outputs(dict(failure, status="success"), False), {})
+
+    def test_network_recovery_retains_failure_clock(self):
+        from scripts.next_collection import retry_outputs
+        failure = dict(status="error", code="NETWORK_ERROR")
+        for prior in (False, True):
+            for bad in (None, "invalid", "2026-01-01T00:02:14"):
+                self.assertEqual(retry_outputs(dict(failure, attemptedAt=bad), prior), {"retry": "true"})
+            stamp = "2026-01-01T00:02:14+00:00"
+            self.assertEqual(retry_outputs(dict(failure, attemptedAt=stamp), prior),
+                             {"retry": "true", "failed_at": stamp})
+
     def test_disabled(self):
         self.assertFalse(self.exercise(active=False)[1])
     def test_late_job_does_not_burst_or_drift(self):

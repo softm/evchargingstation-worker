@@ -542,6 +542,34 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(self.manifest(), before)
         self.assertTrue(read_json(self.collector.state_path)["needsFullRefresh"])
 
+    def test_inconsistent_inventory_retry_starts_over_and_keeps_ledger(self):
+        self.full()
+        self.clock.advance(601)
+        before = self.manifest()
+        rows = [row(station=f"NEW{i}") for i in range(11)]
+        ledger = self.directory / "budget.json"
+        atomic_json(ledger, {"date": "2026-10-19", "calls": 664})
+        opener = QueueOpener([payload([row(station=f"OLD{i}") for i in range(10)], 11),
+                              payload(rows[10:], 12, 2),
+                              payload(rows[:10], 11), payload(rows[10:], 11, 2)])
+        def new_client():
+            return OpenDataClient("dummy", budget=CallBudget(ledger=ledger, clock=self.clock),
+                                  opener=opener, page_size=10, inventory_workers=3, clock=self.clock)
+        self.collector.client = new_client()
+        with self.assertRaises(CollectionError) as caught:
+            self.collector.run("auto")
+        self.assertEqual(caught.exception.code, "INCONSISTENT_PAGES")
+        self.assertEqual(self.manifest(), before)
+        self.assertTrue(read_json(self.collector.state_path)["needsFullRefresh"])
+        self.assertEqual(read_json(ledger)["calls"], 666)
+        self.clock.advance(300)
+        self.collector.client = new_client()
+        self.assertEqual(self.collector.run("auto")["operation"], "full")
+        self.assertEqual([parse_qs(urlsplit(r.full_url).query)["pageNo"][0]
+                          for r in opener.requests], ["1", "2", "1", "2"])
+        self.assertEqual(read_json(ledger)["calls"], 668)
+        self.assertEqual({s["id"] for s in self.region()["stations"]}, {r["statId"] for r in rows})
+
     def test_gap_over_ten_minutes_recovers_from_full_inventory(self):
         self.full()
         self.clock.advance(601)

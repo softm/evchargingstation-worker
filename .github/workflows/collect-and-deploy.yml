@@ -38,6 +38,7 @@ jobs:
       receipt: ${{ steps.receipt.outcome }}
       coverage: ${{ steps.clock.outputs.coverage }}
       retry: ${{ steps.transient.outputs.retry }}
+      inventory_retry: ${{ steps.transient.outputs.inventory_retry }}
       failed_at: ${{ steps.transient.outputs.failed_at }}
       retry_coverage: ${{ steps.collect.outputs.retry_coverage }}
       primary_calls: ${{ steps.primary.outputs.calls }}
@@ -254,23 +255,19 @@ jobs:
               if stamp:
                   print('coverage='+datetime.fromisoformat(stamp.replace('Z','+00:00')).isoformat())
           PYTHON
-      - name: Mark transport failures for recovery after saving the ledger
+      - name: Check transport and inventory recovery after saving the ledger
         id: transient
         if: failure() && steps.collect.outcome == 'failure' && steps.mode.outputs.mode == 'auto' && steps.attempt.outcome == 'success' && steps.saved.outcome == 'success'
+        env:
+          PRIOR_FAILURE: ${{ inputs.network_retry == true }}
         run: |
           python - <<'PYTHON' >> "$GITHUB_OUTPUT"
-          import json
+          import json, os
           from pathlib import Path
-          result=json.loads(Path('public/data/collection-attempt.json').read_text())
-          if result['code']=='NETWORK_ERROR':
-              print('retry=true')
-              from datetime import datetime
-              try:
-                  stamp=datetime.fromisoformat(result.get('attemptedAt',''))
-                  if stamp.tzinfo is not None:
-                      print('failed_at='+stamp.isoformat())
-              except (TypeError, ValueError):
-                  pass  # Use the original retry delay if the clock is unavailable.
+          from scripts.next_collection import retry_outputs
+          result = json.loads(Path('public/data/collection-attempt.json').read_text())
+          for name, value in retry_outputs(result, os.environ['PRIOR_FAILURE'] != 'false').items():
+              print(f'{name}={value}')
           PYTHON
   cadence:
     # One opt-in experiment inside the existing serialized workflow. It never publishes to Pages.
@@ -427,6 +424,7 @@ jobs:
           NETWORK_RETRY: ${{ needs.build.outputs.retry }}
           FAILED_AT: ${{ needs.build.outputs.failed_at }}
           RETRY_COVERAGE: ${{ needs.build.outputs.retry_coverage }}
-          PRIOR_FAILURE: ${{ inputs.network_retry }}
+          # Back off a full period for inventory drift, then mark the receiver as a retry.
+          PRIOR_FAILURE: ${{ inputs.network_retry || needs.build.outputs.inventory_retry == 'true' }}
           COVERAGE: ${{ needs.build.outputs.coverage }}
         run: python scripts/next_collection.py
