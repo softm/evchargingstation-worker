@@ -56,7 +56,7 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None):
     return current + (PERIOD if prior_failure else 60)
 
 def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False,
-              prior_failure=False, failed_at=None, retry_coverage=None):
+              prior_failure=False, failed_at=None, retry_coverage=None, minute_five=False):
     if retry:
         due=retry_due(int(now()), failed_at, prior_failure, retry_coverage)
     else:
@@ -80,7 +80,8 @@ def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=F
     # Never retry a POST after uncertain delivery.
     api(WORKFLOW+'/dispatches','--method','POST','-f','ref=main',
         '-f','inputs[collection_mode]=auto','-f',f'inputs[due_epoch]={due}',
-        '-f','inputs[network_retry]='+str(retry).lower())
+        '-f','inputs[network_retry]='+str(retry).lower(),
+        *(['-f', 'inputs[minute_five]=true'] if retry and minute_five else []))
     return 'requested'
 
 if __name__=='__main__':
@@ -88,6 +89,7 @@ if __name__=='__main__':
         raise SystemExit('Wrong deployment target')
     print('Successor:',successor(
         os.environ['COVERAGE'],int(os.environ['GITHUB_RUN_ID']),
+        minute_five=os.environ.get('RETRY_MINUTE_FIVE')=='true',
         retry=os.environ.get('NETWORK_RETRY')=='true',
         prior_failure=os.environ.get('PRIOR_FAILURE')=='true',
         failed_at=os.environ.get('FAILED_AT'),
