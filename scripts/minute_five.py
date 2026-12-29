@@ -17,7 +17,7 @@ def collect(client, folder, base, generation, coverage, *, snapshot, now=utcnow,
     batches = []
     samples = []
     report = dict(mode='minute-five', generation=generation, samples=samples,
-                  complete=False, replayed=False, published=False)
+                  complete=False, replayed=False, published=False, requiresReview=False)
     anchor = clock()
     for i in range(5):
         target = anchor + 60 * i
@@ -39,8 +39,14 @@ def collect(client, folder, base, generation, coverage, *, snapshot, now=utcnow,
                 gap = (batch.started_at-batches[-1].started_at).total_seconds()
                 sample['intervalSeconds'] = gap
                 require(abs(gap-60) < 2, 'INTERVAL_MISSED')
-            changes = delta(state, project(batch.items))
-            index, size = advance(folder, index, state, changes, sample['at'])
+            # As in the production merger, preserve arrival order on timestamp ties.
+            # Keep these observations separate from newer rows for replay and review.
+            corrections = {}
+            changes = delta(state, project(batch.items), corrections)
+            sample['sameTimestampCorrections'] = len(corrections)
+            if corrections:
+                report['requiresReview'] = True
+            index, size = advance(folder, index, state, changes, sample['at'], corrections)
             batches.append(batch)
             elapsed = clock()-started
             sample.update(delta=len(changes), bytes=size, readySeconds=round(elapsed, 3))
