@@ -157,7 +157,10 @@ jobs:
           REQUESTED_MODE: ${{ steps.mode.outputs.mode }}
           MAX_API_CALLS_PER_RUN: ${{ vars.MAX_API_CALLS_PER_RUN || '100' }}
           MAX_API_CALLS_PER_DAY: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
-        run: python scripts/collect.py --mode "$REQUESTED_MODE" --output public/data --state-dir .cache/evchargingstation 2> /tmp/ev-collection-error.json
+        run: |
+          limit=$(python -c 'import os; from scripts.minute_day import ceiling,KST,utcnow; print(ceiling(int(os.environ["MAX_API_CALLS_PER_DAY"]), utcnow().astimezone(KST).date().isoformat()))')
+          export MAX_API_CALLS_PER_DAY="$limit"
+          python scripts/collect.py --mode "$REQUESTED_MODE" --output public/data --state-dir .cache/evchargingstation 2> /tmp/ev-collection-error.json
       - name: Record attempt without disclosing response bodies
         id: attempt
         if: always() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure')
@@ -314,6 +317,8 @@ jobs:
           MAX_API_CALLS_PER_DAY: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
           PRIMARY_CALLS: ${{ needs.build.outputs.primary_calls }}
         run: |
+          limit=$(python -c 'import os; from scripts.minute_day import ceiling,KST,utcnow; print(ceiling(int(os.environ["MAX_API_CALLS_PER_DAY"]), utcnow().astimezone(KST).date().isoformat()))')
+          export MAX_API_CALLS_PER_DAY="$limit"
           if [ "$MINUTE_FIVE" = true ]; then
             python -m scripts.minute_five
           else
