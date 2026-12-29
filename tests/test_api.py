@@ -424,6 +424,40 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(manifest["statusCoverageAt"], "2026-10-19T00:00:00Z")
         self.assertEqual(manifest["inventoryUpdatedAt"], "2026-10-19T00:00:02Z")
 
+    def test_inventory_audit_counts_raw_fields_without_publishing_or_replacing_them(self):
+        result = self.full([
+            row(charger="01", limitYn="Y"), row(charger="02", limitYn="N", stat="9", statUpdDt=" "),
+            row(charger="03", stat="9", statUpdDt="20260230120000", delYn=""),
+            row(charger="04", statUpdDt="private-value", limitYn="N"),
+            row(charger="05", delYn="Y", statUpdDt=None, limitYn="Y"),
+        ])
+        self.assertEqual(result["inventoryAudit"], {
+            "pageSize": 9999, "totalCount": 5, "received": 5, "deleted": 1,
+            "unknownDeletion": 1, "retained": 4, "restrictedChargers": 1,
+            "unknownRestriction": 1, "missingStatUpdDt": 1, "invalidStatUpdDt": 2,
+            "unusableTimeWithStatus9": 2,
+        })
+        self.assertNotIn("private-value", json.dumps(result))
+        self.assertNotIn("inventoryAudit", self.manifest())
+        self.assertEqual(result["calls"], 1)
+        station = self.region()["stations"][0]
+        self.assertTrue(station["restricted"])
+        self.assertEqual(len(station["chargers"]), 4)
+        for charger in station["chargers"][1:]:
+            self.assertIsNone(charger["statusChangedAt"])
+            self.assertIsNotNone(charger["observedAt"])
+        self.client.add([])
+        self.assertNotIn("inventoryAudit", self.collector.run("status"))
+
+    def test_inventory_audit_preserves_missing_time_before_valid_catch_up(self):
+        self.collector.adaptive_period = True
+        self.client.add([row(stat="9", statUpdDt=None)])
+        self.client.add([row(stat="2", statUpdDt="20261019090001")])
+        result = self.collector.run("full")
+        self.assertEqual(result["catchUp"], "ok")
+        self.assertEqual(result["inventoryAudit"]["missingStatUpdDt"], 1)
+        self.assertEqual(self.region()["stations"][0]["chargers"][0]["statusChangedAt"], "2026-10-19T00:00:01Z")
+
     def slow_inventory(self, delta):
         fetch = self.client.fetch_all
         def delayed(operation, **kwargs):
@@ -498,6 +532,8 @@ class CollectorTests(unittest.TestCase):
         self.collector.adaptive_period = True
         result = self.collector.run("auto")
         self.assertEqual((result["inventoryPages"], result["catchUp"]), (54, "ok"))
+        self.assertEqual(result["inventoryAudit"]["pageSize"], 10)
+        self.assertEqual(result["inventoryAudit"]["received"], len(rows))
         self.assertEqual(read_json(ledger)["calls"], 987 + 1 + 54 + 1)
         self.assertEqual(self.manifest()["totalChargers"], len(rows))
 

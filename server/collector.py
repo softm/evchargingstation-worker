@@ -10,6 +10,7 @@ import shutil
 import uuid
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -48,6 +49,34 @@ def timestamp(value: Any) -> str | None:
         return iso(datetime.strptime(value, "%Y%m%d%H%M%S").replace(tzinfo=KST))
     except ValueError:
         return None
+
+
+def inventory_audit(batch: Batch, page_size: int) -> dict[str, int]:
+    """Count the accepted getChargerInfo rows before catch-up, without logging raw fields."""
+    counts = {
+        "pageSize": page_size, "totalCount": batch.total_count, "received": len(batch.items),
+        "deleted": 0, "unknownDeletion": 0, "retained": 0,
+        "restrictedChargers": 0, "unknownRestriction": 0,
+        "missingStatUpdDt": 0, "invalidStatUpdDt": 0, "unusableTimeWithStatus9": 0,
+    }
+    # Repeated timestamps are common. Keep the cache bounded and local to this batch.
+    parse = lru_cache(maxsize=8192)(timestamp)
+    for row in batch.items:
+        deleted = flag(row.get("delYn"))
+        if deleted is True:
+            counts["deleted"] += 1
+            continue
+        counts["unknownDeletion"] += deleted is None
+        counts["retained"] += 1
+        restricted = flag(row.get("limitYn"))
+        counts["restrictedChargers"] += restricted is True
+        counts["unknownRestriction"] += restricted is None
+        raw = row.get("statUpdDt")
+        if parse(text(raw)) is None:
+            missing = raw is None or (isinstance(raw, str) and not raw.strip())
+            counts["missingStatUpdDt" if missing else "invalidStatUpdDt"] += 1
+            counts["unusableTimeWithStatus9"] += text(row.get("stat")) == "9"
+    return counts
 
 
 def parse_iso(value: Any) -> datetime | None:
@@ -450,6 +479,7 @@ class Collector:
                         catch_up = error.code
                         if error.code in {"NEW_CHARGER", "ID_COLLISION", "STATUS_GAP"}:
                             state["needsFullRefresh"] = True
+                audit = inventory_audit(batch, self.client.page_size) if inventory_pages else None
                 manifest = self._publish(state)
             except (CollectionError, OSError) as exc:
                 # A failed transport has not touched the previous snapshot. The
@@ -468,6 +498,7 @@ class Collector:
                 "status": "ok", "operation": operation, "calls": self.client.budget.used,
                 "pages": pages, "catchUp": catch_up,
                 "inventoryPages": inventory_pages, "statusPages": pages - inventory_pages,
+                **({"inventoryAudit": audit} if audit is not None else {}),
                 "totalStations": manifest["totalStations"], "totalChargers": manifest["totalChargers"],
                 "generatedAt": manifest["generatedAt"],
             }
