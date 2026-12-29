@@ -155,9 +155,16 @@ class MinuteFiveTest(TestCase):
         self.assertFalse(result['published'])
         self.assertEqual(result['reference']['compared'], 1)
 
-    def test_conflict_and_network_errors_stop_early(self):
-        for event, code in [((1, [row('3', 0)]), 'STATUS_CONFLICT'),
-                            ((2, None), 'NETWORK_ERROR'), ((61, []), 'SLOT_OVERRUN')]:
+    def test_equal_timestamp_needs_review_and_matches_production_replay(self):
+        result = self.run_samples([(1, [row(code, 0)]) for code in '33233'])
+        self.assertTrue(result['requiresReview'])
+        self.assertEqual([s['sameTimestampCorrections'] for s in result['samples']], [1, 0, 1, 1, 0])
+        self.assertTrue(result['replayed'])
+        self.assertEqual(result['reference']['different'], 0)
+        self.assertFalse(result['published'])
+
+    def test_network_and_timing_errors_stop_early(self):
+        for event, code in [((2, None), 'NETWORK_ERROR'), ((61, []), 'SLOT_OVERRUN')]:
             result = self.run_samples([event])
             self.assertFalse(result['complete'])
             self.assertEqual(result['samples'][0]['error'], code)
