@@ -431,6 +431,7 @@ jobs:
       - name: Request one next collection unless another trigger has arrived
         env:
           GH_TOKEN: ${{ github.token }}
+          RETRY_MINUTE_FIVE: ${{ inputs.network_retry != true && ((github.event_name == 'workflow_dispatch' && inputs.minute_five == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[ev-cadence]') && contains(github.event.head_commit.message, '[minute-five]'))) }}
           NETWORK_RETRY: ${{ needs.build.outputs.retry }}
           FAILED_AT: ${{ needs.build.outputs.failed_at }}
           RETRY_COVERAGE: ${{ needs.build.outputs.retry_coverage }}

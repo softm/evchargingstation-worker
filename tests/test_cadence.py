@@ -161,3 +161,15 @@ class MinuteFiveTest(TestCase):
             result = self.run_samples([event])
             self.assertFalse(result['complete'])
             self.assertEqual(result['samples'][0]['error'], code)
+
+    def test_minute_trial_only_forwarded_on_requested_retry(self):
+        from scripts.next_collection import successor
+        for retry, requested in [(True, True), (True, False), (False, True)]:
+            posts = []
+            def api(path, *args):
+                if path.endswith('/dispatches'):
+                    posts.append(args)
+                return json.dumps(dict(state='active', workflow_runs=[dict(id=1, status='in_progress')]))
+            successor('2026-12-28T03:00:00Z', 1, now=lambda: 1800000000,
+                      sleep=lambda _: None, api=api, retry=retry, minute_five=requested)
+            self.assertEqual('inputs[minute_five]=true' in posts[0], retry and requested)
