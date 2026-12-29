@@ -1,0 +1,180 @@
+name: EV minute 24h shadow
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/minute-day.yml', 'scripts/minute_day.py']
+permissions:
+  contents: read
+concurrency:
+  group: ev-one-day-shadow
+  cancel-in-progress: false
+jobs:
+  s0:
+    if: >-
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-day-20261229]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    outputs:
+      digest: ${{ steps.observe.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            server
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: |
+            .cache/evchargingstation
+            public/data
+          key: ev-readonly-${{ github.run_id }}
+          restore-keys: ev-data-v2-
+      - id: observe
+        env:
+          DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
+          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
+        run: python3 -m scripts.minute_day
+      - uses: actions/cache/save@v6.1.0
+        with:
+          path: .minute-shadow
+          key: ev-shadow-${{ github.run_id }}-0
+  s1:
+    needs: s0
+    if: >-
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-day-20261229]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    outputs:
+      digest: ${{ steps.observe.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            server
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: .minute-shadow
+          key: ev-shadow-${{ github.run_id }}-0
+      - id: observe
+        env:
+          DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
+          PREVIOUS: ${{ needs.s0.outputs.digest }}
+          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
+        run: python3 -m scripts.minute_day
+      - uses: actions/cache/save@v6.1.0
+        with:
+          path: .minute-shadow
+          key: ev-shadow-${{ github.run_id }}-1
+  s2:
+    needs: s1
+    if: >-
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-day-20261229]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    outputs:
+      digest: ${{ steps.observe.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            server
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: .minute-shadow
+          key: ev-shadow-${{ github.run_id }}-1
+      - id: observe
+        env:
+          DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
+          PREVIOUS: ${{ needs.s1.outputs.digest }}
+          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
+        run: python3 -m scripts.minute_day
+      - uses: actions/cache/save@v6.1.0
+        with:
+          path: .minute-shadow
+          key: ev-shadow-${{ github.run_id }}-2
+  s3:
+    needs: s2
+    if: >-
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-day-20261229]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    outputs:
+      digest: ${{ steps.observe.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            server
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: .minute-shadow
+          key: ev-shadow-${{ github.run_id }}-2
+      - id: observe
+        env:
+          DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
+          PREVIOUS: ${{ needs.s2.outputs.digest }}
+          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
+        run: python3 -m scripts.minute_day
+      - uses: actions/cache/save@v6.1.0
+        with:
+          path: .minute-shadow
+          key: ev-shadow-${{ github.run_id }}-3
+  s4:
+    needs: s3
+    if: >-
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-day-20261229]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    outputs:
+      digest: ${{ steps.observe.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            server
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: .minute-shadow
+          key: ev-shadow-${{ github.run_id }}-3
+      - id: observe
+        env:
+          DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
+          PREVIOUS: ${{ needs.s3.outputs.digest }}
+          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
+        run: python3 -m scripts.minute_day
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: minute-day
+          path: minute-day.json
+          retention-days: 7
+          if-no-files-found: error

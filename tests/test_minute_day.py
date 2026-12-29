@@ -1,0 +1,41 @@
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from scripts.minute_day import check_batch, summary, ceiling, LAST, RESERVE
+from server.client import Batch, CollectionError, iso
+
+
+class Verification(TestCase):
+    def test_exact_day_and_broken_handoffs(self):
+        samples = [dict(slot=i, ok=True, rows=1, compared=1, different=0,
+                        calls=1, start=300+i*60) for i in range(LAST+1)]
+        self.assertTrue(summary(samples, 300)['passed'])
+        self.assertFalse(summary(samples[:-1], 300)['passed'])
+        for patch in [dict(ok=False), dict(start=None), dict(start=300+288*60+2),
+                      dict(different=1), dict(corrections=1), dict(compared=0), dict(slot=287)]:
+            copy = samples.copy()
+            copy[288] = dict(samples[288], **patch)
+            self.assertFalse(summary(copy, 300)['passed'])
+
+    def test_both_kst_days_only(self):
+        for day in ['2026-12-29','2026-12-30']:
+            self.assertEqual(ceiling(30000, day) + RESERVE, 30000)
+        self.assertEqual(ceiling(30000, '2026-12-31'), 30000)
+
+    def test_real_merger_and_replay(self):
+        t = datetime(2026,12,29,3,tzinfo=timezone.utc)
+        rows = {'A\x1f01': dict(statUpdDt='20261229115959', stat='2', busiId='AA')}
+        def run(items, count):
+            return check_batch(Path(folder), rows, Batch(items, t, t+timedelta(seconds=1),
+                               count, 1), iso(t-timedelta(seconds=60)))
+        item = dict(statId='A', chgerId='01', statUpdDt='20261229120000', stat='3', busiId='AA')
+        with TemporaryDirectory() as folder:
+            self.assertEqual(run([item], 1)['delta'], 1)
+            self.assertEqual(run([dict(item, stat='2')], 1)['corrections'], 1)
+            self.assertEqual(run([], 0)['compared'], 0)
+            for items, n in [([item], 2), ([item, item], 2), ([dict(item, statId='B')], 1),
+                             ([dict(item, busiId='XX')], 1)]:
+                with self.assertRaises(CollectionError):
+                    run(items, n)
