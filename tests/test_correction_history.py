@@ -64,8 +64,60 @@ class HistoryTest(TestCase):
         self.observe(288,'3',bridge='2')
         self.assertEqual(counts(self.ctx['history']),{'conflict':2})
 
+    def test_unchanged_primary_still_contradicts_recovery(self):
+        self.ctx['history'] = []
+        self.observe(288, '3', bridge='2')
+        self.assertEqual(counts(self.ctx['history']), {'conflict':1})
+        self.assertIsNone(self.ctx['history'][0]['pageObservedAt'])
+
     def test_partial_observation_cannot_certify(self):
         self.observe(288,'3',ok=False)
         self.observe(289,'3')
         self.observe(290,'3')
         self.assertEqual(counts(self.ctx['history']),{'insufficient':1})
+
+    def test_no_cached_operator_as_evidence(self):
+        for missing in ('previous', 'origin'):
+            with self.subTest(missing=missing):
+                before = dict(self.item)
+                change = dict(self.item, stat='3')
+                if missing == 'previous':
+                    before['busiId'] = ''
+                else:
+                    change.pop('busiId')
+                self.ctx = dict(rows={record_key(before): before}, history=[])
+                now = datetime(2026,12,29,14,47,tzinfo=timezone.utc)
+                audit = Observation(self.ctx['history'], 287)
+                check_batch(self.folder, self.ctx['rows'], Batch([change], now, now, 1, 1),
+                            iso(now-timedelta(minutes=1)), audit)
+                audit.finish(dict(ok=True))
+                for slot in range(288,291):
+                    self.observe(slot, '3')
+                event, = self.ctx['history']
+                self.assertEqual(event['verdict'], 'insufficient')
+                self.assertEqual(event['operator'], change.get('busiId', ''))
+                self.assertEqual(event['previousOperator'], before.get('busiId', ''))
+                self.assertEqual(self.ctx['rows'][record_key(before)]['busiId'], 'XP')
+
+    def test_page_times_survive_handoff_and_absence(self):
+        self.ctx['history'] = []
+        other = dict(self.item, chgerId='02')
+        self.ctx['rows'] = {record_key(r): r for r in (self.item, other)}
+        for minute in range(4):
+            now = datetime(2026,12,29,14,47,tzinfo=timezone.utc)+timedelta(minutes=minute)
+            audit = Observation(self.ctx['history'], 287+minute)
+            rows = [dict(other, _observedAt=iso(now+timedelta(seconds=9)))]
+            if minute != 2:
+                rows.insert(0, dict(self.item, stat='3', _observedAt=iso(now+timedelta(seconds=1))))
+            batch = Batch(rows, now, now+timedelta(seconds=10), len(rows), len(rows))
+            check_batch(self.folder, self.ctx['rows'], batch, iso(now-timedelta(minutes=1)), audit)
+            audit.finish(dict(ok=True, period=4+minute, start=now.timestamp()))
+            self.ctx = read(self.folder, save(self.folder,'checkpoint.gz',self.ctx))
+        event, = self.ctx['history']
+        self.assertEqual(event['pageObservedAt'], '2026-12-29T14:47:01Z')
+        self.assertEqual(event['observedAt'], '2026-12-29T14:47:10Z')
+        a, b, c = event['checks']
+        self.assertEqual(a['observations'][0]['pageObservedAt'], '2026-12-29T14:48:01Z')
+        self.assertEqual(c['observations'][0]['pageObservedAt'], '2026-12-29T14:50:01Z')
+        self.assertEqual((b['period'], b['result'], b['observations']), (6,'absent',[]))
+        self.assertEqual(event['verdict'], 'insufficient')
