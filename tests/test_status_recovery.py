@@ -75,3 +75,77 @@ class Recovery(TestCase):
             self.collect(self.batch(self.a))
         self.assertEqual(len(self.ctx['breaks']),1)
         self.assertEqual(self.client.fetch_all.call_count,1)
+
+    def test_inventory_precedes_expensive_bridge(self):
+        self.ctx['coverage'] = iso(self.t-timedelta(seconds=180))
+        self.collect(self.batch(self.a,self.b), self.batch(dict(self.b,delYn='N')),
+                     self.batch(self.a,self.b))
+        self.assertEqual([c.args[0] for c in self.client.fetch_all.call_args_list],
+                         ['getChargerStatus', 'getChargerInfo', 'getChargerStatus'])
+        self.assertEqual(self.metrics['resolved'], 1)
+        self.assertEqual(self.metrics['recovery']['compared'], 2)
+        self.assertEqual(self.metrics['recovery']['different'], 0)
+
+    def test_invalid_inventory_does_not_spend_calls_on_unusable_bridge(self):
+        prior = self.ctx['coverage'] = iso(self.t-timedelta(seconds=180))
+        for status, stamp, issue in [('9','','missingTime'),('2','broken','invalidTime'),
+                                      ('',self.a['statUpdDt'],'missingStatus')]:
+            with self.subTest(issue=issue):
+                self.client.reset_mock()
+                self.metrics = {}
+                with self.assertRaisesRegex(CollectionError, 'INVALID_STATUS'):
+                    self.collect(self.batch(self.a,self.b),
+                                 self.batch(dict(self.b,delYn='N',stat=status,statUpdDt=stamp)),
+                                 CollectionError('RUN_BUDGET_EXCEEDED','no quota left'))
+                self.assertEqual(self.metrics['inventoryIssue'],issue)
+                self.assertEqual(self.client.fetch_all.call_count,2)
+                self.assertEqual(self.metrics['unresolved'],1)
+                self.assertEqual(self.metrics['partial']['compared'],1)
+                self.assertEqual(self.ctx['coverage'],prior)
+                self.assertNotIn(record_key(self.b),self.ctx['rows'])
+
+    def test_budget_exhaustion_during_bridge_keeps_primary_and_break(self):
+        prior = self.ctx['coverage'] = iso(self.t-timedelta(seconds=180))
+        with self.assertRaisesRegex(CollectionError,'RUN_BUDGET_EXCEEDED'):
+            self.collect(self.batch(self.a,self.b), self.batch(dict(self.b,delYn='N')),
+                         CollectionError('RUN_BUDGET_EXCEEDED','no quota left'))
+        self.assertEqual(self.metrics['resolved'],1)
+        self.assertEqual(self.metrics['recovery']['error'],'RUN_BUDGET_EXCEEDED')
+        self.assertEqual(self.ctx['breaks'],[[prior,iso(self.t)]])
+        self.assertEqual(self.ctx['coverage'],iso(self.t))
+
+    def test_bridge_inventory_failure_keeps_old_coverage_and_error(self):
+        prior = self.ctx['coverage'] = iso(self.t-timedelta(seconds=180))
+        with self.assertRaisesRegex(CollectionError,'INVALID_STATUS'):
+            self.collect(self.batch(self.a), self.batch(self.a,self.b),
+                         self.batch(dict(self.b,delYn='N',statUpdDt='')))
+        self.assertEqual(self.metrics['recovery']['error'],'INVALID_STATUS')
+        self.assertEqual(self.metrics['recovery']['unresolved'],1)
+        self.assertEqual(self.ctx['coverage'],prior)
+
+    def test_six_attempts_reserve_identity_before_moving_total(self):
+        self.ctx['coverage'] = iso(self.t-timedelta(seconds=180))
+        budget = CallBudget(6,6)
+        def feed(operation, **params):
+            budget.consume(operation)
+            if operation == 'getChargerInfo':
+                return self.batch(dict(self.b, delYn='N'))
+            if params['period'] == 2:
+                return self.batch(self.a,self.b)
+            # Two pages discarded, then a replacement requiring three pages.
+            if budget.used <= 3:
+                budget.consume(operation)
+                raise CollectionError('MOVING_TOTAL','unstable count')
+            budget.check_pages(2)
+            for _ in range(2):
+                budget.consume(operation)
+            return self.batch(self.a,self.b)
+        self.client.fetch_all.side_effect = feed
+        with patch('scripts.minute_day.utcnow', return_value=self.t):
+            with self.assertRaisesRegex(CollectionError,'RUN_BUDGET_EXCEEDED'):
+                collect_slot(self.ctx,self.client,self.path,time.time()+60,self.metrics)
+        self.assertLessEqual(budget.used,6)
+        self.assertEqual(self.metrics['resolved'],1)
+        self.assertEqual(self.metrics['recovery']['discarded'],['MOVING_TOTAL'])
+        self.assertEqual(self.metrics['recovery']['error'],'RUN_BUDGET_EXCEEDED')
+        self.assertEqual(len(self.ctx['breaks']),1)
