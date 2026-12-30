@@ -19,14 +19,17 @@ class HistoryTest(TestCase):
         self.ctx = dict(rows={record_key(self.item):self.item}, history=[])
         self.observe(287, '3')
 
-    def observe(self, slot, code, stamp=None, bridge=None, ok=True):
+    def observe(self, slot, code, stamp=None, bridge=None, ok=True, page_second=1, bridge_stamp=None):
         audit = Observation(self.ctx['history'], slot)
         for source, state in [('primary', code), ('recovery', bridge)]:
             if state is None:
                 continue
             instant = datetime(2026,12,29,10,tzinfo=timezone.utc)+timedelta(minutes=slot)
             values = [] if state == '-' else [dict(self.item, stat=state,
-                statUpdDt=stamp or self.item['statUpdDt'], extra='not-retained')]
+                statUpdDt=(bridge_stamp if source == 'recovery' else None) or stamp or self.item['statUpdDt'],
+                extra='not-retained')]
+            if values and page_second is not None:
+                values[0]['_observedAt'] = iso(instant+timedelta(seconds=page_second))
             batch = Batch(values, instant, instant+timedelta(seconds=3), len(values), 1)
             check_batch(self.folder,self.ctx['rows'],batch,iso(instant-timedelta(minutes=1)),audit,source)
         audit.finish(dict(ok=ok, error=None if ok else 'NETWORK_ERROR'))
@@ -66,7 +69,7 @@ class HistoryTest(TestCase):
 
     def test_unchanged_primary_still_contradicts_recovery(self):
         self.ctx['history'] = []
-        self.observe(288, '3', bridge='2')
+        self.observe(288, '3', bridge='2', page_second=None)
         self.assertEqual(counts(self.ctx['history']), {'conflict':1})
         self.assertIsNone(self.ctx['history'][0]['pageObservedAt'])
 
@@ -87,6 +90,7 @@ class HistoryTest(TestCase):
                     change.pop('busiId')
                 self.ctx = dict(rows={record_key(before): before}, history=[])
                 now = datetime(2026,12,29,14,47,tzinfo=timezone.utc)
+                change['_observedAt'] = iso(now)
                 audit = Observation(self.ctx['history'], 287)
                 check_batch(self.folder, self.ctx['rows'], Batch([change], now, now, 1, 1),
                             iso(now-timedelta(minutes=1)), audit)
@@ -120,4 +124,33 @@ class HistoryTest(TestCase):
         self.assertEqual(a['observations'][0]['pageObservedAt'], '2026-12-29T14:48:01Z')
         self.assertEqual(c['observations'][0]['pageObservedAt'], '2026-12-29T14:50:01Z')
         self.assertEqual((b['period'], b['result'], b['observations']), (6,'absent',[]))
+        self.assertEqual(event['verdict'], 'insufficient')
+
+    def test_unverified_page_in_origin_or_followup(self):
+        for slot, offset in [(287, None), (288, None), (289, -1), (290, 4)]:
+            with self.subTest(slot=slot, offset=offset):
+                self.ctx = dict(rows={record_key(self.item): self.item}, history=[])
+                for i in range(287,291):
+                    self.observe(i, '3', page_second=offset if i == slot else 1)
+                event, = self.ctx['history']
+                self.assertEqual(event['verdict'], 'insufficient')
+                if slot > 287:
+                    check = event['checks'][slot-288]
+                    self.assertEqual(check['result'], 'unverified_page')
+                    self.assertEqual(len(check['observations']), 1)
+
+    def test_changed_bridge_time_is_not_a_confirmation(self):
+        self.observe(288,'3')
+        self.observe(289,'3')
+        self.observe(290,'3',bridge='3',bridge_stamp='20261229190002')
+        event, = self.ctx['history']
+        self.assertEqual(event['verdict'], 'insufficient')
+        last = event['checks'][-1]
+        self.assertEqual(last['result'], 'superseded')
+        self.assertEqual([r['source'] for r in last['observations']], ['primary', 'recovery'])
+
+    def test_duplicate_slot_does_not_replace_missing_followup(self):
+        for slot in (288,288,290):
+            self.observe(slot,'3')
+        event, = self.ctx['history']
         self.assertEqual(event['verdict'], 'insufficient')

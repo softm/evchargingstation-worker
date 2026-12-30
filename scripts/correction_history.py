@@ -5,13 +5,22 @@ from server.client import iso
 from server.collector import parse_iso, record_key, text
 
 
+def observed_in_batch(row):
+    start = parse_iso(row.get('requestedAt'))
+    page = parse_iso(row.get('pageObservedAt'))
+    end = parse_iso(row.get('observedAt'))
+    return None not in (start, page, end) and start <= page <= end
+
+
 def verdict(event):
     checks = event['checks']
     if event.get('reversal') or any(c['result'] == 'conflict' for c in checks):
         return 'conflict'
     if len(checks) < 3:
         return 'pending'
-    if (not event['originOK'] or not event['operator']
+    if (not event['originOK'] or not observed_in_batch(event)
+            or [c['slot'] for c in checks] != [event['slot']+i for i in (1, 2, 3)]
+            or not event['operator']
             or event['operator'] != event['previousOperator']
             or any(c['result'] != 'confirmed' for c in checks)):
         return 'insufficient'
@@ -51,17 +60,18 @@ class Observation:
                 requestedAt=iso(batch.started_at), observedAt=at,
                 pageObservedAt=page_times[key], checks=[]))
         # Even an unchanged primary can contradict a later recovery.
-        self.evidence.append((source, at, incoming, page_times))
+        self.evidence.append((source, iso(batch.started_at), at, incoming, page_times))
 
     def finish(self, sample):
         for e in self.pending + self.created:
             key = e['statId']+'\x1f'+e['chgerId']
             observations = []
-            for source, at, data, page_times in self.evidence:
+            for source, start, at, data, page_times in self.evidence:
                 if key not in data:
                     continue
                 stamp, status, owner = data[key]
-                observations.append(dict(source=source, observedAt=at, pageObservedAt=page_times.get(key),
+                observations.append(dict(source=source, requestedAt=start, observedAt=at,
+                                         pageObservedAt=page_times.get(key),
                                          sourceTime=stamp,
                                          status=status, operator=owner))
             if e['slot'] == self.slot:
@@ -88,12 +98,15 @@ def classify(event, observations, sample):
     primary = next((r for r in observations if r['source']=='primary'), None)
     if not primary:
         return 'absent'
-    if not event['operator'] or primary['operator'] != event['operator']:
+    # A bridge can disprove a primary reading, but cannot replace it.
+    if not event['operator'] or any(r['operator'] != event['operator'] for r in observations):
         return 'unverified_operator'
-    if primary['sourceTime'] > event['sourceTime']:
+    if any(r['sourceTime'] > event['sourceTime'] for r in observations):
         return 'superseded'
-    if primary['sourceTime'] < event['sourceTime']:
+    if any(r['sourceTime'] < event['sourceTime'] for r in observations):
         return 'older'
+    if not all(observed_in_batch(r) for r in observations):
+        return 'unverified_page'
     return 'confirmed'
 
 
