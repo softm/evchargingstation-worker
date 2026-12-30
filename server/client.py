@@ -5,6 +5,8 @@ from __future__ import annotations
 from copy import copy
 
 import json
+import socket
+import ssl
 import os
 import re
 import time
@@ -392,6 +394,14 @@ class OpenDataClient:
                 if os.environ.get("EV_COMPARE_INPUT") == "true":
                     reason = getattr(exc, "reason", exc)
                     category = "timeout" if isinstance(reason, TimeoutError) else "transport"
+                    if isinstance(reason, socket.gaierror):
+                        category = "dns"
+                    elif isinstance(reason, ssl.SSLError):
+                        category = "tls"
+                    elif isinstance(reason, ConnectionResetError):
+                        category = "reset"
+                    elif isinstance(reason, ConnectionRefusedError):
+                        category = "refused"
                     if isinstance(reason, _StatusConnectTimeout):
                         stage = "connect"
                         timeout = min(timeout, STATUS_CONNECT_SECONDS)
