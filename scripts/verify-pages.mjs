@@ -12,7 +12,7 @@ const origin = 'https://ev.softm.net';
 export async function verifyPages({
   read = path => readFile('.pages/data/' + path),
   request = fetch, sleep = wait, now = Date.now,
-  warn = console.warn, budgetMs = 150_000
+  warn = console.warn, budgetMs = 150_000, staleUntil
 } = {}) {
   const manifest = await read('manifest.json');
   const expected = JSON.parse(manifest);
@@ -59,6 +59,13 @@ export async function verifyPages({
       } catch (error) {
         const delay = Math.min(15_000, 5000 * attempt);
         if (now() + delay >= deadline) throw error;
+        // Only a proven older first manifest allows the existing successor.
+        // Do not sleep across its setup window or confirm an unverified release.
+        if (error instanceof StaleManifest && Number.isSafeInteger(staleUntil)
+            && staleUntil > 0 && now() + delay >= staleUntil) {
+          warn('Stale Pages copy at successor cutoff', attempt, now() - start, error.message);
+          throw error;
+        }
         warn('Pages verification retry', path, attempt, now() - start, error.message);
         await sleep(delay);
       }
@@ -80,5 +87,6 @@ export async function verifyPublication(options, output = process.env.GITHUB_OUT
 }
 
 if (import.meta.main) {
-  console.log('Pages verified', DATA_ROOT, await verifyPublication());
+  const staleUntil = Number(process.env.EV_STALE_UNTIL_MS);
+  console.log('Pages verified', DATA_ROOT, await verifyPublication({staleUntil}));
 }

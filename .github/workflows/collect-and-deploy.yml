@@ -41,6 +41,7 @@ jobs:
       mode: ${{ steps.mode.outputs.mode }}
       receipt: ${{ steps.receipt.outcome }}
       coverage: ${{ steps.clock.outputs.coverage }}
+      stale_until: ${{ steps.clock.outputs.stale_until }}
       retry: ${{ steps.transient.outputs.retry }}
       inventory_retry: ${{ steps.transient.outputs.inventory_retry }}
       failed_at: ${{ steps.transient.outputs.failed_at }}
@@ -260,7 +261,12 @@ jobs:
           if p.exists():
               stamp=json.loads(p.read_text()).get('statusCoverageAt')
               if stamp:
-                  print('coverage='+datetime.fromisoformat(stamp.replace('Z','+00:00')).isoformat())
+                  from scripts.next_collection import PERIOD, LEAD
+                  covered=datetime.fromisoformat(stamp.replace('Z','+00:00'))
+                  print('coverage='+covered.isoformat())
+                  # Allow 15s for next-collection startup before the dispatch lead.
+                  if covered.tzinfo is not None:
+                      print('stale_until='+str((int(covered.timestamp())+PERIOD-LEAD-15)*1000))
           PYTHON
       - name: Check transport and inventory recovery after saving the ledger
         id: transient
@@ -369,6 +375,8 @@ jobs:
           path: .cache/pages-artifact
       - run: mkdir -p .pages && tar -xf .cache/pages-artifact/artifact.tar -C .pages
       - id: verify
+        env:
+          EV_STALE_UNTIL_MS: ${{ needs.build.outputs.receipt == 'success' && github.run_attempt == '1' && needs.build.outputs.stale_until || '' }}
         run: node scripts/verify-pages.mjs
 
       - uses: actions/download-artifact@v4
