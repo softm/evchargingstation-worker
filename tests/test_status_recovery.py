@@ -149,3 +149,44 @@ class Recovery(TestCase):
         self.assertEqual(self.metrics['recovery']['discarded'],['MOVING_TOTAL'])
         self.assertEqual(self.metrics['recovery']['error'],'RUN_BUDGET_EXCEEDED')
         self.assertEqual(len(self.ctx['breaks']),1)
+
+    def test_inventory_evidence_survives_bridge_break_and_handoff(self):
+        from scripts.cadence import read, save
+        self.ctx['samples'] = [{} for _ in range(127)]
+        invalid = self.batch(dict(self.b, delYn='N', statUpdDt=''))
+        with self.assertRaisesRegex(CollectionError, 'INVALID_STATUS'):
+            self.collect(self.batch(self.a, self.b), invalid)
+        self.ctx['samples'].append(dict(ok=False))
+        self.t += timedelta(minutes=1)
+        self.metrics = {}
+        with self.assertRaisesRegex(CollectionError, 'INVALID_STATUS'):
+            self.collect(self.batch(self.a), self.batch(self.a, self.b), invalid)
+        self.ctx['samples'].append(dict(ok=False))
+        self.t += timedelta(minutes=1)
+        self.metrics = {}
+        drift = CollectionError('MOVING_TOTAL', 'unstable')
+        with self.assertRaisesRegex(CollectionError, 'MOVING_TOTAL'):
+            self.collect(self.batch(self.a), drift, drift)
+        self.ctx['samples'].append(dict(ok=False))
+        self.ctx = read(self.path, save(self.path, 'checkpoint.gz', self.ctx))
+        events = self.ctx['inventoryHistory']
+        self.assertEqual([(e['source'], e['slot']) for e in events], [('primary',127), ('recovery',128)])
+        self.assertTrue(all(e['batchIssue']=='missingTime' and 'followup' not in e for e in events))
+        self.assertEqual(len(self.ctx['breaks']), 1)
+        self.t += timedelta(minutes=1)
+        self.metrics = {}
+        self.client.reset_mock()
+        self.collect(self.batch(self.b), self.batch(dict(self.b, delYn='N')))
+        self.assertEqual(self.client.fetch_all.call_count, 2)
+        self.assertTrue(all(e['followup']['slot']==130 and e['batchError']=='INVALID_STATUS'
+                            for e in events))
+        self.assertEqual(self.ctx['samples'][127:], [dict(ok=False)]*3)
+
+    def test_no_followup_for_different_owner_older_time_or_same_time_reversal(self):
+        from scripts.minute_day import inventory_followup
+        with self.assertRaisesRegex(CollectionError, 'INVALID_STATUS'):
+            self.collect(self.batch(self.b), self.batch(dict(self.b, delYn='N', stat='')))
+        for change in [dict(busiId='BB'), dict(statUpdDt='20261229185959'), dict(stat='2')]:
+            row = dict(self.b, **change)
+            inventory_followup(self.ctx, self.batch(row), {record_key(row): row}, 'primary')
+            self.assertNotIn('followup', self.ctx['inventoryHistory'][0])

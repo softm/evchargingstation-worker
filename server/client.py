@@ -11,7 +11,7 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
+from threading import Event, Lock
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException, HTTPSConnection
@@ -457,10 +457,23 @@ class OpenDataClient:
 
         if expected_pages > 1:
             self.budget.check_pages(expected_pages - 1)
+            # map yields in page order. Signal terminal errors in the worker
+            # so a slow earlier page cannot keep the rest of the queue active.
+            failed = Event()
+
+            def guarded_read(number: int) -> list[dict[str, Any]]:
+                if failed.is_set():
+                    return []
+                try:
+                    return read(number)
+                except Exception:
+                    failed.set()
+                    raise
+
             # Only the inventory is parallelized. The rolling 10-minute state
             # window is still fetched sequentially to preserve its semantics.
             with ThreadPoolExecutor(max_workers=self.inventory_workers) as pool:
-                for chunk in pool.map(read, range(2, expected_pages + 1)):
+                for chunk in pool.map(guarded_read, range(2, expected_pages + 1)):
                     received.extend(chunk)
         if len(received) != total:
             raise CollectionError("INCOMPLETE_PAGE", "전체 충전기 개수가 제공기관의 건수와 다릅니다.")
