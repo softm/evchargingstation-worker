@@ -104,6 +104,28 @@ class Recovery(TestCase):
                 self.assertEqual(self.ctx['coverage'],prior)
                 self.assertNotIn(record_key(self.b),self.ctx['rows'])
 
+    def test_missing_time_is_not_assigned_to_valid_or_unobserved_siblings(self):
+        second = dict(self.b, chgerId='02')
+        other = dict(self.b, statId='C')
+        before = self.ctx['coverage']
+        with self.assertRaisesRegex(CollectionError, 'INVALID_STATUS'):
+            self.collect(self.batch(self.a, self.b, second, other),
+                         self.batch(dict(self.b, delYn='N', stat='9', statUpdDt=''),
+                                    dict(second, delYn='N')))
+        self.assertEqual(self.client.fetch_all.call_count, 2)
+        self.assertEqual(self.ctx['coverage'], before)
+        self.assertEqual(list(self.ctx['rows']), [record_key(self.a)])
+        self.assertEqual(self.metrics['unresolved'], 3)
+        self.assertEqual(self.metrics['inventoryChecked'], 2)
+        self.assertEqual(self.metrics['inventoryInvalid'], 1)
+        self.assertNotIn('20261229', str(self.metrics))
+        first, valid, unseen = [e['inventory'] for e in self.ctx['inventoryHistory']]
+        self.assertEqual(first, dict(status='9', issue='missingTime', sourceTime=None,
+                                     observedAt=iso(self.t+timedelta(seconds=2))))
+        self.assertNotIn('issue', valid)
+        self.assertEqual(valid['sourceTime'], iso(self.t))
+        self.assertIsNone(unseen)
+
     def test_budget_exhaustion_during_bridge_keeps_primary_and_break(self):
         prior = self.ctx['coverage'] = iso(self.t-timedelta(seconds=180))
         with self.assertRaisesRegex(CollectionError,'RUN_BUDGET_EXCEEDED'):

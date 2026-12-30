@@ -1,7 +1,7 @@
 """Bounded recovery for a moving national feed. No public writes."""
 import time
 from scripts.cadence import project, require
-from server.client import CollectionError, OpenDataClient
+from server.client import CollectionError, OpenDataClient, iso
 from server.collector import record_key, text, flag, timestamp
 
 DRIFT = {'PAGE_MISMATCH', 'INCOMPLETE_PAGE', 'DUPLICATE_STATUS', 'MOVING_TOTAL'}
@@ -24,7 +24,7 @@ def complete_feed(client, period, deadline, metrics):
             metrics.setdefault('discarded', []).append(exc.code)
 
 
-def resolve(client, rows, batch, deadline, metrics):
+def resolve(client, rows, batch, deadline, metrics, evidence):
     # Only the official station response can add an unknown identity.
     # Stage additions until both the replay and the reference merger agree.
     incoming = project(batch.items)
@@ -36,21 +36,34 @@ def resolve(client, rows, batch, deadline, metrics):
         info = client.fetch_all('getChargerInfo', statId=station)
         require(info.total_count == len(info.items), 'INCOMPLETE_INVENTORY')
         seen = set()
+        selected = []
         for row in info.items:
             key = record_key(row)
             require(text(row['statId']) == station and key not in seen, 'INVALID_INVENTORY')
             seen.add(key)
             if key not in unknown:
                 continue
+            selected.append((key, row))
+        # Inspect all requested identities in this complete station response.
+        # A malformed sibling must not be attributed to the entire station.
+        issue = None
+        for key, row in selected:
             require(flag(row.get('delYn')) is False, 'INACTIVE_OR_UNKNOWN')
             owner = text(row.get('busiId'))
             require(owner and owner == incoming[key][2], 'ID_COLLISION')
             status, stamp = text(row.get('stat')), text(row.get('statUpdDt'))
-            if not status or not timestamp(stamp):
-                metrics['inventoryIssue'] = ('missingStatus' if not status else
-                                             'invalidTime' if stamp else 'missingTime')
-                raise CollectionError('INVALID_STATUS', 'Invalid station inventory status')
+            changed = timestamp(stamp)
+            detail = evidence[key] = dict(status=status if status in ('0','1','2','3','4','5','6','9') else None,
+                                        sourceTime=changed, observedAt=iso(info.completed_at))
+            if not status or not changed:
+                detail['issue'] = ('missingStatus' if not status else
+                                   'invalidTime' if stamp else 'missingTime')
+                issue = issue or detail['issue']
+                continue
             additions[key] = dict(statUpdDt=stamp, stat=status, busiId=owner)
+        if issue:
+            metrics['inventoryIssue'] = issue
+            raise CollectionError('INVALID_STATUS', 'Invalid station inventory status')
     metrics['resolved'] = len(additions)
     require(len(additions) == len(unknown), 'UNRESOLVED_CHARGER')
     return additions

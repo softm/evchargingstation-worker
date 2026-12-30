@@ -144,17 +144,19 @@ def initial(limit):
                 samples=[], sha=os.environ['GITHUB_SHA'], run=os.environ['GITHUB_RUN_ID'])
 
 
-def inventory_failure(ctx, batch, metrics, source, error):
+def inventory_failure(ctx, batch, metrics, source, error, evidence):
     # Resolution is atomic. A batch error does not imply every new charger
     # has a malformed record. Keep all uncommitted IDs out of public logs.
     history = ctx.setdefault('inventoryHistory', [])
     for row in batch.items:
-        if record_key(row) not in ctx['rows']:
+        key = record_key(row)
+        if key not in ctx['rows']:
             history.append(dict(slot=len(ctx.get('samples', [])), source=source,
                                 statId=text(row['statId']), chgerId=text(row['chgerId']),
                                 operator=text(row.get('busiId')), status=text(row['stat']),
                                 sourceTime=timestamp(row['statUpdDt']), observedAt=iso(batch.completed_at),
-                                batchError=error, batchIssue=metrics.get('inventoryIssue')))
+                                batchError=error, batchIssue=metrics.get('inventoryIssue'),
+                                inventory=evidence.get(key)))
 
 
 def inventory_followup(ctx, batch, additions, source):
@@ -180,14 +182,17 @@ def inventory_followup(ctx, batch, additions, source):
 
 def ingest(ctx, client, batch, folder, deadline, metrics, prior, audit=None, source='primary'):
     rows = ctx['rows']
+    evidence = {}
     try:
-        additions = resolve(client, rows, batch, deadline, metrics)
+        additions = resolve(client, rows, batch, deadline, metrics, evidence)
     except CollectionError as exc:
         # Check the known subset, but never certify this minute or move the
         # complete checkpoint when even one identity remains unresolved.
         known = [r for r in batch.items if record_key(r) in rows]
         metrics['unresolved'] = len(batch.items)-len(known)
-        inventory_failure(ctx, batch, metrics, source, exc.code)
+        metrics['inventoryChecked'] = len(evidence)
+        metrics['inventoryInvalid'] = sum('issue' in detail for detail in evidence.values())
+        inventory_failure(ctx, batch, metrics, source, exc.code, evidence)
         if known:
             partial = Batch(known, batch.started_at, batch.completed_at, len(known), batch.pages)
             metrics['partial'] = check_batch(folder, rows, partial, prior, audit, source)

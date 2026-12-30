@@ -27,6 +27,24 @@ test('an unresolved inventory reversal invalidates even a matching delta',()=>{
 const station='ANON_STATION',charger='ANON_CHARGER';
 const changed='2026-12-28T15:44:10Z';
 const baseline=(id=charger,code='2')=>[station,id,code,changed,'2026-12-28T15:44:39Z'];
+test('full recovery counts every mismatch, including a change older than an undated observation',()=>{
+  const seen='2026-12-28T15:45:00Z';
+  const ids=['01','02','03','04'];
+  const data={completed:seen,input:ids.map(id=>change('2',id)),
+    before:[[station,'01','9',null,seen],...ids.slice(1).map(id=>baseline(id))],
+    expected:[baseline('01'),baseline('02','3'),[station,'03','2',seen,seen],baseline('04')]};
+  assert.throws(()=>compare(data,groups),error=>{
+    const report=diagnoseFailure(error,data);
+    assert.equal(report.reason,'STATUS_MISMATCH');
+    assert.equal(report.ok,false);
+    assert.equal(report.rows,4);
+    assert.deepEqual(report.mismatches,{chargers:3,statusOnly:1,timeOnly:1,both:1,
+      missingProjection:0,noSourceTimeBefore:1,sourceBeforeObservation:1});
+    assert.equal(extendComparison({coverage:seen,comparison:report}),null);
+    assert.doesNotMatch(JSON.stringify(report),/ANON|PRIVATE|2026/);
+    return true;
+  });
+});
 const change=(stat='3',id=charger,observedAt='2026-12-28T15:49:56Z',statUpdDt='20261229004410')=>
   ({statId:station,chgerId:id,busiId:'PRIVATE_OPERATOR',stat,observedAt,statUpdDt});
 function failure(input,before=[baseline()]){

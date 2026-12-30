@@ -25,11 +25,21 @@ export function replayFailure(error,data){
 // needs the additional aggregate diagnostics.
 export function diagnoseFailure(error,data){
   const failure=replayFailure(error,data);
+  if(failure.reason==='STATUS_MISMATCH' && error instanceof Mismatch)
+    failure.mismatches=error.counts;
   if(failure.reason==='STATUS_CONFLICT'&&Array.isArray(data?.before)){
     try { failure.conflicts=conflictSummary(data); }
     catch { failure.diagnosticsUnavailable=true; }
   }
   return failure;
+}
+// Count the full failed replay before its private input is removed.
+// Keep counts separate from the total number of input rows.
+class Mismatch extends Error {
+  constructor(counts){
+    super('Status mismatch');
+    this.counts=counts;
+  }
 }
 export function guardCoverage(result,regressed,conflicts){
   if(!result.ok)return result;
@@ -54,10 +64,26 @@ export function compare(input,groups){
   }
   assert(input.expected.length===input.before.length,'Row count mismatch');
   assert(input.expected.length===m.changes,'Row count mismatch');
+  const counts={chargers:0,statusOnly:0,timeOnly:0,both:0,missingProjection:0,
+                noSourceTimeBefore:0,sourceBeforeObservation:0};
+  const prior=new Map(input.before.map(row=>[row[0]+'\0'+row[1],row]));
   for(const [id,cid,status,at] of input.expected){
     const projected=out.get(groups.column(id)).station(id).chargers.find(x=>x.id===cid);
-    assert(projected&&projected.status===status&&seconds(projected.statusChangedAt)===seconds(at),'Status mismatch');
+    const codeOK=projected?.status===status;
+    const timeOK=seconds(projected?.statusChangedAt)===seconds(at);
+    if(projected && codeOK && timeOK)continue;
+    counts.chargers++;
+    if(!projected)counts.missingProjection++;
+    else if(codeOK)counts.timeOnly++;
+    else if(timeOK)counts.statusOnly++;
+    else counts.both++;
+    const old=prior.get(id+'\0'+cid);
+    if(old && !old[3]){
+      counts.noSourceTimeBefore++;
+      if(seconds(at)<seconds(old[4]))counts.sourceBeforeObservation++;
+    }
   }
+  if(counts.chargers)throw new Mismatch(counts);
   return {ok:true,groups:out.size,changes:m.changes,coverage:input.coverage};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
