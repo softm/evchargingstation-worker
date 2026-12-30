@@ -723,6 +723,68 @@ class CollectorTests(unittest.TestCase):
         self.collector.run("status")
         self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "3")
 
+    def test_full_recovery_cannot_refresh_a_regressed_status(self):
+        old = row(stat="2", statUpdDt="20261019085910", nowTsdt="")
+        self.full([old])
+        observed = self.region()["stations"][0]["chargers"][0]["observedAt"]
+        self.clock.advance(1323)
+        late = row(stat="3", statUpdDt="20261019083250", nowTsdt="20261019083000", addr="new")
+        self.client.add([late])
+        self.collector.run("auto")
+        def check_hold():
+            self.assertEqual(self.manifest()["statusRegressions"], 1)
+            station = self.region()["stations"][0]
+            self.assertEqual(station["address"], "new")
+            current = station["chargers"][0]
+            self.assertEqual(current["status"], "0")
+            self.assertEqual(current["observedAt"], observed)
+            self.assertEqual(current["statusChangedAt"], timestamp(old["statUpdDt"]))
+            self.assertIsNone(current["currentStartedAt"])
+            private = next(iter(read_json(self.collector.state_path)["rows"].values()))
+            self.assertEqual(private["stat"], "2")
+        check_hold()
+        for updates in ([], [late], [dict(old, busiId="")]):
+            self.clock.advance(300)
+            self.client.add(updates)
+            self.collector.run("status")
+            check_hold()
+        self.clock.advance(300)
+        self.client.add([dict(old, statUpdDt="20261019093700", stat="3")])
+        self.collector.run("status")
+        self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "3")
+        self.assertNotIn("statusRegressions", self.manifest())
+
+    def test_full_refresh_respects_operator_deletion_and_real_catchup(self):
+        self.full([row(charger=c, statUpdDt="20261019085900") for c in ("01","02","03")])
+        self.clock.advance(300)
+        self.collector.adaptive_period = True
+        self.client.add([row(charger="01", delYn="Y"), row(charger="02", busiId="OTHER", stat="3"),
+                         row(charger="03")])
+        self.client.add([row(charger="03", stat="4", statUpdDt="20261019090500")])
+        self.collector.run("full")
+        chargers = self.region()["stations"][0]["chargers"]
+        self.assertEqual([(c["id"],c["status"]) for c in chargers], [("02","3"), ("03","4")])
+        self.assertNotIn("statusRegressions", self.manifest())
+
+    def test_failed_inventory_keeps_delta_trigger_and_terminal_error_separate(self):
+        from contextlib import redirect_stdout
+        for reason in ("NEW_CHARGER", "STATUS_GAP", "ID_COLLISION"):
+            with self.subTest(reason=reason):
+                self.full()
+                before = self.manifest()
+                self.clock.advance(300)
+                self.client.add(error=CollectionError(reason, "private delta"))
+                self.client.add(error=CollectionError("NETWORK_ERROR", "private inventory"))
+                log = io.StringIO()
+                with patch.dict(os.environ, {"EV_COMPARE_INPUT": "true"}), redirect_stdout(log):
+                    with self.assertRaises(CollectionError) as failure:
+                        self.collector.run("auto")
+                self.assertEqual(failure.exception.code, "NETWORK_ERROR")
+                self.assertEqual(log.getvalue().strip(), "EV full recovery trigger " + reason)
+                self.assertEqual(self.manifest(), before)
+                self.assertEqual(self.client.budget.used, 2)
+                self.assertTrue(read_json(self.collector.state_path)["needsFullRefresh"])
+
     def test_new_status_only_charger_triggers_real_full_recovery(self):
         self.full()
         self.clock.advance(300)

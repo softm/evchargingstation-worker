@@ -360,7 +360,12 @@ class OpenDataClient:
         # after three timeouts. Full inventory uses its own timeout policy.
         bounded = operation == "getChargerStatus" and self.status_page_size and self.network_retry_timeout
         opener = self.opener
-        if bounded and page_no == 1 and opener is urlopen:
+        # A fresh inventory can hit the same dead connection as a status
+        # request. Limit setup only. Preserve 30/60/60 for inventory reads
+        # and keep inventory failures out of the status rotation signal.
+        inventory_probe = (operation == "getChargerInfo" and self.status_page_size
+                           and self.network_retry_timeout)
+        if (bounded or inventory_probe) and page_no == 1 and opener is urlopen:
             opener = build_opener(_StatusHTTPSHandler()).open
         # Give the largest first page 30s instead of 20s, borrowing 10s
         # from the last, smaller retry. Keep the production 80s timeout sum.

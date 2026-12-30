@@ -18,6 +18,8 @@ def record():
     assert calls >= 0, 'KST ledger went backwards'
     item = dict(day=stamp,used=used,originCalls=calls,coverage=manifest['statusCoverageAt'],
                 run=os.environ['GITHUB_RUN_ID'],outcome='success',event=os.environ['GITHUB_EVENT_NAME'],published=False)
+    if manifest.get('statusRegressions'):
+        item['statusRegressions'] = manifest['statusRegressions']
     receipt.write_text(json.dumps(item))
     print('Collected snapshot',json.dumps(item))
 
