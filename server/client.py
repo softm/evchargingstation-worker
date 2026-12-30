@@ -394,8 +394,8 @@ class OpenDataClient:
             # Later pages retain their original connect and read limits.
             handler = _StatusHTTPSHandler if page_no == 1 else _ObservedHTTPSHandler
             opener = build_opener(handler()).open
-        # Give the largest first page 30s instead of 20s, borrowing 10s
-        # from the last, smaller retry. Keep the production 80s timeout sum.
+        # Give the first attempt 30s instead of 20s, borrowing 10s from
+        # the final retry. Keep the production 80s timeout sum.
         large_first = bounded and page_no == 1 and self.page_size >= 7500 and self.retries == 2
         timeout = min(30 if large_first else 20, self.timeout) if bounded else self.timeout
         for attempt in range(self.retries + 1):
@@ -408,6 +408,7 @@ class OpenDataClient:
                              period=parameters.get("period", 0), start=time.time())
                 self.request_trace.append(trace)
             stage = "request"
+            setup_timeout = False
             started = time.monotonic()
             try:
                 with opener(request, timeout=timeout) as response:
@@ -435,8 +436,8 @@ class OpenDataClient:
                     # Missing, unreadable or malformed bodies retain HTTP status.
                     pass
             except (URLError, TimeoutError, OSError, HTTPException) as exc:
-                if (operation == "getChargerStatus" and page_no == 1
-                        and isinstance(getattr(exc, "reason", exc), _StatusConnectTimeout)):
+                setup_timeout = isinstance(getattr(exc, "reason", exc), _StatusConnectTimeout)
+                if operation == "getChargerStatus" and page_no == 1 and setup_timeout:
                     self.connect_timeouts.append(attempt+1)
                 # Never include a raw exception, URL, credentials or response body.
                 if trace is not None or os.environ.get("EV_COMPARE_INPUT") == "true":
@@ -477,7 +478,10 @@ class OpenDataClient:
                 timeout = min(30, self.network_retry_timeout) if bounded else self.network_retry_timeout
                 # No response accepted yet. A smaller page is safe only on the
                 # first request of this isolated batch, never after page 1.
-                if operation == "getChargerStatus" and page_no == 1 and self.status_page_size and self.page_size > 2500:
+                # Connection setup sent no page request. Shrinking it cannot
+                # help connect, but can force extra pages after reconnection.
+                if (not setup_timeout and operation == "getChargerStatus" and page_no == 1
+                        and self.status_page_size and self.page_size > 2500):
                     self.page_size = 5000 if self.page_size > 5000 else max(2500, self.page_size // 2)
                     query["numOfRows"] = self.page_size
                     request = Request(f"{API_BASE}/{operation}?{urlencode(query)}", headers=dict(request.header_items()))
