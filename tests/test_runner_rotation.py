@@ -1,4 +1,5 @@
 import io
+from datetime import datetime
 import json
 import os
 from contextlib import redirect_stdout
@@ -27,8 +28,8 @@ class Rotation(TestCase):
                 GITHUB_RUN_ATTEMPT='1', GITHUB_SHA='abc', GITHUB_RUN_ID='123',
                 GITHUB_OUTPUT='output', DAY_LIMIT='30000', DATA_GO_KR_SERVICE_KEY='test')), \
                 patch.object(day, 'initial', return_value=dict(
-                    samples=[], rows={}, run='123', sha='abc', generation='base')), \
-                patch.object(day, 'sample', observe), redirect_stdout(io.StringIO()):
+                    coverage='2026-12-31T06:30:00Z', samples=[], rows={}, run='123', sha='abc', generation='base')), \
+                patch.object(day.time, 'time', return_value=1798698600), patch.object(day, 'sample', observe), redirect_stdout(io.StringIO()):
             old = os.getcwd()
             try:
                 os.chdir(tmp)
@@ -46,6 +47,14 @@ class Rotation(TestCase):
                 return [h['next'] for h in data['handoffs'] if h['cause']=='network']
             finally:
                 os.chdir(old)
+
+    def test_stale_baseline(self):
+        coverage = '2026-12-31T06:30:00Z'
+        start = datetime.fromisoformat(coverage.replace('Z', '+00:00')).timestamp()
+        day.check_start(coverage, start+240)
+        for offset in [-1, 241, 489]:
+            with self.assertRaisesRegex(CollectionError, 'STALE_BASE'):
+                day.check_start(coverage, start+offset)
 
     def test_full_day_clean(self):
         self.assertEqual(self.simulate({}), [])
