@@ -89,3 +89,102 @@ class InventoryAbort(TestCase):
                 count = 5 if cause == 'NETWORK_ERROR' else 3
                 self.assertEqual((budget.used, budget.retries), (count, count-3))
                 self.assertEqual(json.loads(ledger.read_text())['calls'], count)
+
+    def test_last_inventory_retry_after_header_resets_drains_parallel_pages(self):
+        # #820: the third attempt for page 50 overlapped a later page.
+        # A slow sibling must finish, and no fourth attempt is available.
+        from collections import Counter
+        from threading import Lock
+        from urllib.error import URLError
+        for outcome in ('ok', 'reset', 'changed'):
+            with self.subTest(outcome=outcome):
+                busy, retrying, overlap = Event(), Event(), Event()
+                calls = Counter()
+                lock = Lock()
+
+                def opener(request, timeout):
+                    page = int(parse_qs(urlsplit(request.full_url).query)['pageNo'][0])
+                    with lock:
+                        calls[page] += 1
+                    total = 540
+                    if page == 51:
+                        busy.set()
+                        self.assertTrue(retrying.wait(3))
+                        overlap.wait(0.12)
+                        busy.clear()
+                    if page == 50:
+                        if calls[page] == 1:
+                            self.assertTrue(busy.wait(3))
+                        if calls[page] == 2:
+                            retrying.set()
+                        if calls[page] == 3:
+                            if busy.is_set():
+                                overlap.set()
+                            if outcome == 'changed':
+                                total += 1
+                        if calls[page] < 3 or outcome == 'reset':
+                            error = ConnectionResetError()
+                            error.ev_stage = 'headers'
+                            raise URLError(error)
+                    return io.BytesIO(json.dumps(dict(resultCode='00', pageNo=page, totalCount=total,
+                        items=dict(item=[dict(statId=str(page), chgerId='01')]*10))).encode())
+
+                client = OpenDataClient('test', inventory_workers=2, page_size=10,
+                                        status_page_size=10, network_retry_timeout=60,
+                                        sleeper=lambda _: None, opener=opener)
+                if outcome == 'ok':
+                    batch = client.fetch_all('getChargerInfo')
+                    self.assertEqual([r['statId'] for r in batch.items[::10]], list(map(str, range(1, 55))))
+                    self.assertEqual(client.budget.used, 56)
+                else:
+                    with self.assertRaises(CollectionError) as caught:
+                        client.fetch_all('getChargerInfo')
+                    self.assertEqual(caught.exception.code,
+                                     'NETWORK_ERROR' if outcome == 'reset' else 'INCONSISTENT_PAGES')
+                self.assertFalse(overlap.is_set())
+                self.assertEqual(calls[50], 3)
+                self.assertEqual(client.budget.retries, 2)
+                self.assertEqual(client.budget.used, sum(calls.values()))
+
+    def test_simultaneous_header_resets_serialize_or_stop_after_terminal_failure(self):
+        from collections import Counter
+        from threading import Barrier, Lock
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                barrier, exclusive = Barrier(2, timeout=3), Lock()
+                seen = Counter()
+                final = []
+
+                def opener(request, timeout):
+                    page = int(parse_qs(urlsplit(request.full_url).query)['pageNo'][0])
+                    seen[page] += 1
+                    if page in (2, 3):
+                        if seen[page] <= 2:
+                            barrier.wait()
+                            error = ConnectionResetError()
+                            error.ev_stage = 'headers'
+                            raise error
+                        self.assertTrue(exclusive.acquire(blocking=False))
+                        try:
+                            final.append(page)
+                            if fail:
+                                raise ConnectionResetError()
+                        finally:
+                            exclusive.release()
+                    return io.BytesIO(json.dumps(dict(resultCode='00', pageNo=page, totalCount=40,
+                        items=dict(item=[dict(statId=str(page), chgerId='01')]*10))).encode())
+
+                client = OpenDataClient('test', inventory_workers=2, page_size=10,
+                                        status_page_size=10, network_retry_timeout=60,
+                                        sleeper=lambda _: None, opener=opener)
+                if fail:
+                    with self.assertRaises(CollectionError) as caught:
+                        client.fetch_all('getChargerInfo')
+                    self.assertEqual(caught.exception.code, 'NETWORK_ERROR')
+                    self.assertEqual(len(final), 1)
+                    self.assertNotIn(4, seen)
+                    self.assertEqual((client.budget.used, client.budget.retries), (6, 3))
+                else:
+                    self.assertEqual(client.fetch_all('getChargerInfo').total_count, 40)
+                    self.assertCountEqual(final, [2, 3])
+                    self.assertEqual((client.budget.used, client.budget.retries), (8, 4))
