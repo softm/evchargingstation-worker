@@ -92,3 +92,43 @@ test('only publication lag signals a normal successor while still failing verifi
     assert.equal(await readFile(output, 'utf8'), name === 'lag' ? 'stale_pages=true\n' : '', name);
   }
 });
+
+test('run 791 leaves successor setup time without certifying a stale publication', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ev-791-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const output = join(dir, 'out');
+  const expected = {...JSON.parse(current), schemaVersion:1, mode:'snapshot',
+    generatedAt:'2026-12-30T19:29:17Z', statusCoverageAt:'2026-12-30T19:28:29Z', totalStations:101882};
+  const stale = {...expected, generatedAt:'2026-12-30T19:23:46Z', statusCoverageAt:'2026-12-30T19:23:18Z'};
+  const start = Date.parse('2026-12-30T19:31:02.595Z');
+  const stop = Date.parse(expected.statusCoverageAt) + (300 - 25 - 15) * 1000;
+  for (const mode of ['lag', 'expired', 'converged', 'corrupt', 'rollback', 'no-successor']) {
+    await writeFile(output, '');
+    const f = fixture((path, elapsed, calls) => {
+      if (path !== 'manifest.json') return;
+      if (mode === 'corrupt') return '{}';
+      if ((mode === 'converged' && elapsed >= 90000) ||
+          (mode === 'rollback' && calls.length === 1)) return JSON.stringify(expected);
+      return JSON.stringify(stale);
+    });
+    const read = f.options.read;
+    f.options.read = path => path === 'manifest.json' ? Buffer.from(JSON.stringify(expected)) : read(path);
+    f.options.now = () => start + f.elapsed();
+    if (mode !== 'no-successor') f.options.staleUntil = mode === 'expired' ? start-1 : stop;
+    const result = verifyPublication(f.options, output);
+    if (mode === 'converged') {
+      assert.equal(await result, expected.generatedAt);
+      assert.equal(new Set(f.calls).size, 7);
+    } else {
+      await assert.rejects(result, /Different data at manifest/);
+    }
+    if (mode === 'lag') {
+      assert.ok(f.elapsed() >= 90000 && start + f.elapsed() <= stop);
+      assert.deepEqual([...new Set(f.calls)], ['manifest.json']);
+    }
+    if (mode === 'expired') assert.equal(f.calls.length, 1);
+    if (['corrupt','rollback','no-successor'].includes(mode)) assert.equal(f.elapsed(), 135000);
+    assert.equal(await readFile(output, 'utf8'),
+      ['lag','expired','no-successor'].includes(mode) ? 'stale_pages=true\n' : '');
+  }
+});
