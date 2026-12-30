@@ -26,8 +26,9 @@ class Verification(TestCase):
     def test_both_kst_days_only(self):
         for day in ['2026-12-29','2026-12-30']:
             self.assertEqual(ceiling(30000, day) + RESERVE, 30000)
-        self.assertEqual(ceiling(30000, '2026-12-31'), 30000-1441*6)
-        self.assertEqual(ceiling(30000, '2027-01-01'), 30000)
+        self.assertEqual(ceiling(30000, '2026-12-31'), 30000-2*1441*6)
+        self.assertEqual(ceiling(30000, '2027-01-01'), 30000-1441*6)
+        self.assertEqual(ceiling(30000, '2027-01-02'), 30000)
 
     def test_real_merger_and_replay(self):
         t = datetime(2026,12,29,3,tzinfo=timezone.utc)

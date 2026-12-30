@@ -22,14 +22,17 @@ SLOT_LIMIT = 6
 # Two earlier measurements remain live on their original SHAs.
 # Maximum per minute: original 3, recovery 6, correction audit 6.
 RESERVE = (LAST + 1) * (3 + 6 + SLOT_LIMIT)
-DATES = ('2026-12-30', '2026-12-31')
+DATES = ('2026-12-31', '2027-01-01')
 ROTATIONS = 6
 SEGMENTS = 6 + ROTATIONS
-# Run 52545141225 slots 0..863 consumed 1190 of 5184 reserved calls.
-# Reuse at most 540*6 of those 3994 unused calls after 15:00 KST.
+
+# Dec 31 can contain the previous tail and the new start. Budget both
+# independently even if the preceding runner finished earlier than expected.
 def allowance(day):
     if day in ('2026-12-29', '2026-12-30'):
         return RESERVE
+    if day == DATES[0]:
+        return 2*(LAST+1)*SLOT_LIMIT
     return (LAST+1)*SLOT_LIMIT if day == DATES[1] else 0
 
 
@@ -81,6 +84,11 @@ def summary(samples, anchor):
                 compared=sum(s.get('compared', 0) for s in samples),
                 passed=len(samples)==LAST+1 and len(gaps)==LAST and not (bad or broken or ties),
                 published=False)
+
+
+def check_start(coverage, anchor):
+    prior = parse_iso(coverage)
+    require(prior is not None and 0 <= anchor-prior.timestamp() <= 240, 'STALE_BASE')
 
 
 def initial(limit):
@@ -185,6 +193,7 @@ def main():
     if part == 0:
         ctx = initial(int(os.environ['DAY_LIMIT']))
         ctx['anchor'] = int(time.time()+52)//60*60+10
+        check_start(ctx['coverage'], ctx['anchor'])
     else:
         ctx = read(ROOT, dict(name='checkpoint.gz', sha256=os.environ['PREVIOUS']))
     first = len(ctx['samples'])
