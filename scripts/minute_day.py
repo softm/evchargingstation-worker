@@ -72,6 +72,8 @@ def check_batch(folder, rows, batch, coverage, audit=None, source='primary'):
 def summary(samples, anchor):
     starts = [s.get('start') for s in samples]
     gaps = [b-a for a, b in zip(starts, starts[1:]) if a is not None and b is not None]
+    successful = [s['start'] for s in samples if s.get('ok') and s.get('start') is not None]
+    success_gaps = [b-a for a, b in zip(successful, successful[1:])]
     bad = [i for i, s in enumerate(samples) if s.get('slot') != i or not s.get('ok')
            or s.get('different') != 0 or s.get('compared') != s.get('rows')
            or s.get('start') is None or abs(s['start']-anchor-i*60) >= 2]
@@ -80,6 +82,7 @@ def summary(samples, anchor):
     return dict(expected=LAST+1, successful=sum(bool(s.get('ok')) for s in samples),
                 attempted=sum(t is not None for t in starts), invalid=bad,
                 minGap=min(gaps, default=None), maxGap=max(gaps, default=None),
+                maxSuccessGap=max(success_gaps, default=None),
                 brokenIntervals=broken, corrections=ties, calls=sum(s['calls'] for s in samples),
                 compared=sum(s.get('compared', 0) for s in samples),
                 passed=len(samples)==LAST+1 and len(gaps)==LAST and not (bad or broken or ties),
@@ -230,10 +233,11 @@ def main():
             print('EV shadow sample', json.dumps(item), flush=True)
             streak = streak+1 if item.get('error')=='NETWORK_ERROR' else 0
             # Keep the original three-minute threshold on a working runner.
-            # A replacement unable to establish either connection is still
-            # part of the same outage. Do not spend three more minutes there.
-            failed_probe = (slot == first and handoffs and handoffs[-1]['cause']=='network'
-                            and item.get('connectExhausted') and streak == 1)
+            # A scheduled handoff also changes runners. If the new runner
+            # cannot connect on either attempt, save the remaining window
+            # for recovery. Never retry this slot or clear the failure.
+            failed_probe = (part > 0 and slot == first and streak == 1
+                            and item.get('connectExhausted'))
             if (streak == 3 or failed_probe) and slot+1 < stop:
                 if sum(h['cause']=='network' for h in handoffs) < ROTATIONS:
                     break

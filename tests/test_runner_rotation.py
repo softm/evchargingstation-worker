@@ -69,9 +69,34 @@ class Rotation(TestCase):
         self.assertEqual(self.simulate(errors), [14,579])
 
     def test_repeated_connect_timeouts_leave_recovery_window(self):
-        errors = dict.fromkeys(range(5,10), 'NETWORK_ERROR')
-        self.assertEqual(self.simulate(errors, exhausted=errors), [8,9,10])
+        # A runner which has already worked still waits for three failures.
+        errors = dict.fromkeys(range(6,11), 'NETWORK_ERROR')
+        self.assertEqual(self.simulate(errors, exhausted=errors), [9,10,11])
+        self.assertEqual(self.simulate(errors), [9])
+
+    def test_first_scheduled_replacement_cannot_connect(self):
+        # Run 52694457224: the new runners all timed out on both attempts.
+        # Model three unreachable replacements, then a healthy one.
+        errors = dict.fromkeys(range(5,8), 'NETWORK_ERROR')
+        self.assertEqual(self.simulate(errors, exhausted=errors), [6,7,8])
         self.assertEqual(self.simulate(errors), [8])
+        # Neither the initial runner nor a later working runner is a probe.
+        initial = dict.fromkeys(range(3), 'NETWORK_ERROR')
+        self.assertEqual(self.simulate(initial, exhausted=initial), [3])
+
+    def test_later_scheduled_replacement_and_exhaustion(self):
+        errors = dict.fromkeys(range(288,297), 'NETWORK_ERROR')
+        self.assertEqual(self.simulate(errors, exhausted=errors), list(range(289,295)))
+        self.assertEqual(self.simulate({288: 'PAGE_MISMATCH'}, exhausted={288}), [])
+
+    def test_success_gap_is_separate_from_attempt_cadence(self):
+        samples = [dict(slot=i, ok=i in (4,15), start=i*60, calls=1,
+                        rows=1, compared=1, different=0) for i in range(16)]
+        report = day.summary(samples, 0)
+        self.assertEqual(report['maxGap'], 60)
+        self.assertEqual(report['maxSuccessGap'], 660)
+        self.assertIsNone(day.summary(samples[:15], 0)['maxSuccessGap'])
+        self.assertFalse(report['passed'])
 
     def test_both_attempts_must_fail_while_connecting(self):
         from server.client import _StatusConnectTimeout
