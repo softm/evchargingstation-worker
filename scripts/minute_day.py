@@ -44,7 +44,7 @@ def ceiling(limit, day):
     return limit - reserve if limit > reserve + 100 else limit
 
 
-def check_batch(folder, rows, batch, coverage, audit=None, source='primary'):
+def check_batch(folder, rows, batch, coverage, audit=None, source='primary', *, additions=()):
     require(batch.total_count == len(batch.items), 'PAGE_MISMATCH')
     incoming = project(batch.items)
     require(incoming.keys() <= rows.keys(), 'NEW_CHARGER')
@@ -52,6 +52,10 @@ def check_batch(folder, rows, batch, coverage, audit=None, source='primary'):
     state = {key: [timestamp(r['statUpdDt']) or '', r['stat'], r['busiId']]
              for key, r in old.items()}
     before = state.copy()
+    # Both mergers ignore older values. Agreement alone cannot establish
+    # monotonic input. Inventory looked up after this feed is not a prior read.
+    regressions = sum(value[0] < before[key][0] for key, value in incoming.items()
+                      if key not in additions)
     fixes = {}
     changes = delta(state, incoming, fixes)
     patch = save(folder, 'patch.gz', [changes, fixes])
@@ -67,7 +71,8 @@ def check_batch(folder, rows, batch, coverage, audit=None, source='primary'):
         stamp, status, owner = state[key]
         rows[key] = dict(statUpdDt=parse_iso(stamp).astimezone(KST).strftime('%Y%m%d%H%M%S'),
                          stat=status, busiId=owner)
-    return dict(compared=len(incoming), different=0, corrections=len(fixes), delta=len(changes))
+    return dict(compared=len(incoming), different=0, corrections=len(fixes), delta=len(changes),
+                sourceRegressions=regressions)
 
 
 def summary(samples, anchor, breaks=()):
@@ -78,10 +83,17 @@ def summary(samples, anchor, breaks=()):
     # Re-reading a whole feed is distinct from a transport retry. Both HTTP
     # traces can be clean even when the first feed failed integrity checks.
     discarded = {source: Counter() for source in ('primary', 'recovery')}
-    for s in samples:
-        discarded['primary'].update(s.get('discarded', []))
-        discarded['recovery'].update(s.get('recovery', {}).get('discarded', []))
+    regressions = dict.fromkeys(discarded, 0)
+    regressed_slots = set()
+    for i, s in enumerate(samples):
+        for source, metrics in (('primary', s), ('recovery', s.get('recovery', {}))):
+            discarded[source].update(metrics.get('discarded', []))
+            count = metrics.get('partial', metrics).get('sourceRegressions', 0)
+            if count:
+                regressions[source] += count
+                regressed_slots.add(i)
     bad = [i for i, s in enumerate(samples) if s.get('slot') != i or not s.get('ok')
+           or i in regressed_slots
            or s.get('discarded') or s.get('recovery', {}).get('discarded')
            or s.get('different') != 0 or s.get('compared') != s.get('rows')
            or s.get('start') is None or abs(s['start']-anchor-i*60) >= 2]
@@ -93,7 +105,7 @@ def summary(samples, anchor, breaks=()):
                 maxSuccessGap=max(success_gaps, default=None),
                 brokenIntervals=broken, corrections=ties, calls=sum(s['calls'] for s in samples),
                 compared=sum(s.get('compared', 0) for s in samples),
-                discardedInputs=discarded, coverageBreaks=len(breaks),
+                discardedInputs=discarded, sourceRegressions=regressions, coverageBreaks=len(breaks),
                 passed=len(samples)==LAST+1 and len(gaps)==LAST and not (bad or broken or ties or breaks),
                 published=False)
 
@@ -208,7 +220,7 @@ def ingest(ctx, client, batch, folder, deadline, metrics, prior, audit=None, sou
         raise
     staged = {k: rows[k] for k in map(record_key, batch.items) if k in rows}
     staged.update(additions)
-    metrics.update(check_batch(folder, staged, batch, prior, audit, source))
+    metrics.update(check_batch(folder, staged, batch, prior, audit, source, additions=additions))
     inventory_followup(ctx, batch, additions, source)
     rows.update(staged)
 
