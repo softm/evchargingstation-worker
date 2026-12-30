@@ -33,7 +33,7 @@ class AuditWindow(TestCase):
             self.periods.append(period)
             items = [dict(self.other, statUpdDt=(now+timedelta(hours=9)).strftime('%Y%m%d%H%M%S'))]
             if present and period >= minute+2:
-                items.append(self.row)
+                items.append(dict(self.row, _observedAt=iso(now+timedelta(seconds=1))))
             return Batch(items, now, now+timedelta(seconds=2), len(items), 1)
 
         client = Mock()
