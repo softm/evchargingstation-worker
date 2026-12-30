@@ -89,6 +89,38 @@ def summary(samples, anchor):
                 published=False)
 
 
+def request_summary(samples, anchor, handoffs):
+    """Audit client dispatch and body completion independently of scheduler ticks."""
+    daily = dict.fromkeys(DATES, 0)
+    starts, bad = [], []
+    errors = 0
+    for i, item in enumerate(samples):
+        trace = item.get('requests', [])
+        start = trace[0]['start'] if trace else None
+        starts.append(start)
+        target = anchor + 60*i
+        valid = (start is not None and len(trace) == item['calls'] and
+                 trace[0]['operation'] == 'getChargerStatus' and trace[0]['page'] == 1 and
+                 trace[0]['attempt'] == 1 and abs(start-target) < 2)
+        last = start
+        for row in trace:
+            at = row['start']
+            day = datetime.fromtimestamp(at, KST).date().isoformat()
+            daily[day] = daily.get(day, 0) + 1
+            errors += int('kind' in row)
+            valid = (valid and day in DATES and 'kind' not in row and 'response' in row
+                     and last <= at <= row['response'] <= row['finish'] < target+60)
+            last = row['finish']
+        if not valid:
+            bad.append(i)
+    gaps = [b-a if a is not None and b is not None else None for a,b in zip(starts,starts[1:])]
+    broken = sum(g is None or abs(g-60) >= 2 for g in gaps)
+    return dict(kstCalls=daily, requestErrors=errors, invalidRequests=bad,
+                brokenRequestIntervals=broken, requestTimingOK=not (bad or broken),
+                maxRequestGap=max((g for g in gaps if g is not None), default=None),
+                requestHandoffGaps=[gaps[h['next']-1] for h in handoffs if h['next'] < len(samples)])
+
+
 def check_start(coverage, anchor):
     prior = parse_iso(coverage)
     require(prior is not None and 0 <= anchor-prior.timestamp() <= 240, 'STALE_BASE')
@@ -235,6 +267,8 @@ def sample(ctx, slot, client, folder, audit=None):
         return dict(result, error='SLOT_MISSED')
     if result['kst'] not in DATES:
         return dict(result, error='OUTSIDE_BUDGET_DATES')
+    client.request_deadline = target+60
+    client.request_trace = result['requests'] = []
     try:
         collect_slot(ctx, client, folder, target+60, result, audit)
         require(abs(result['start']-target) < 2, 'SLOT_MISSED')
@@ -315,7 +349,9 @@ def main():
     report['baseRegressions'] = ctx.get('baseRegressions', 0)
     if ctx['correctionHistory'] or inventory or report['baseRegressions']:
         report['passed'] = False
-    report['kstCalls'] = {day: sum(s['calls'] for s in ctx['samples'] if s['kst']==day) for day in DATES}
+    report.update(request_summary(ctx['samples'], ctx['anchor'], handoffs))
+    if not report['requestTimingOK']:
+        report['passed'] = False
     report['handoffGaps'] = [round(ctx['samples'][n]['start'] - ctx['samples'][n-1]['start'], 3)
                               if all('start' in s for s in ctx['samples'][n-1:n+1]) else None
                               for n in (h['next'] for h in handoffs) if n < cursor]
