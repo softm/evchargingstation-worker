@@ -129,15 +129,32 @@ def ingest(ctx, client, batch, folder, deadline, metrics, prior, audit=None, sou
     rows.update(staged)
 
 
+def observation_period(audit, now):
+    # A tie at the edge of the two-minute feed would otherwise age out
+    # before even the first follow-up. Use one common national input for
+    # both mergers. Never issue a separate poll or infer an absent value.
+    period = 2
+    if audit is None:
+        return period
+    for event in audit.pending:
+        stamp = parse_iso(event['sourceTime'])
+        if stamp is not None:
+            age = (now-stamp).total_seconds()
+            if 0 <= age < 600:
+                period = max(period, window(age))
+    return period
+
+
 def collect_slot(ctx, client, folder, deadline, result, audit=None):
-    # Capture the current two-minute slice first. A previous bad page must
-    # never make the next scheduled national request larger.
     prior = parse_iso(ctx['coverage'])
-    require(prior and utcnow() >= prior, 'CLOCK_REVERSED')
-    result.update(start=time.time(), period=2)
-    batch = complete_feed(client, 2, deadline, result)
+    now = utcnow()
+    require(prior and now >= prior, 'CLOCK_REVERSED')
+    period = observation_period(audit, now)
+    result.update(start=time.time(), period=period)
+    batch = complete_feed(client, period, deadline, result)
     result.update(batchStart=batch.started_at.timestamp(), end=batch.completed_at.timestamp(),
                   rows=len(batch.items), pages=batch.pages)
+    # An extended audit window never certifies a gap in collection.
     covered = (batch.completed_at-prior).total_seconds() <= 120
     if not covered:
         recovery = result['recovery'] = {}
