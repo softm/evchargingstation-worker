@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -69,12 +70,19 @@ def check_batch(folder, rows, batch, coverage, audit=None, source='primary'):
     return dict(compared=len(incoming), different=0, corrections=len(fixes), delta=len(changes))
 
 
-def summary(samples, anchor):
+def summary(samples, anchor, breaks=()):
     starts = [s.get('start') for s in samples]
     gaps = [b-a for a, b in zip(starts, starts[1:]) if a is not None and b is not None]
     successful = [s['start'] for s in samples if s.get('ok') and s.get('start') is not None]
     success_gaps = [b-a for a, b in zip(successful, successful[1:])]
+    # Re-reading a whole feed is distinct from a transport retry. Both HTTP
+    # traces can be clean even when the first feed failed integrity checks.
+    discarded = {source: Counter() for source in ('primary', 'recovery')}
+    for s in samples:
+        discarded['primary'].update(s.get('discarded', []))
+        discarded['recovery'].update(s.get('recovery', {}).get('discarded', []))
     bad = [i for i, s in enumerate(samples) if s.get('slot') != i or not s.get('ok')
+           or s.get('discarded') or s.get('recovery', {}).get('discarded')
            or s.get('different') != 0 or s.get('compared') != s.get('rows')
            or s.get('start') is None or abs(s['start']-anchor-i*60) >= 2]
     ties = sum(s.get('corrections', 0) for s in samples)
@@ -85,7 +93,8 @@ def summary(samples, anchor):
                 maxSuccessGap=max(success_gaps, default=None),
                 brokenIntervals=broken, corrections=ties, calls=sum(s['calls'] for s in samples),
                 compared=sum(s.get('compared', 0) for s in samples),
-                passed=len(samples)==LAST+1 and len(gaps)==LAST and not (bad or broken or ties),
+                discardedInputs=discarded, coverageBreaks=len(breaks),
+                passed=len(samples)==LAST+1 and len(gaps)==LAST and not (bad or broken or ties or breaks),
                 published=False)
 
 
@@ -347,7 +356,7 @@ def main():
         digest = save(ROOT, 'checkpoint.gz', ctx)['sha256']
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
             print('digest='+digest, file=out)
-    report = summary(ctx['samples'], ctx['anchor'])
+    report = summary(ctx['samples'], ctx['anchor'], ctx.get('breaks', ()))
     report['auditCounts'] = counts(ctx['correctionHistory'])
     inventory = ctx.get('inventoryHistory', [])
     report['unverifiedInventoryEvents'] = len(inventory)
