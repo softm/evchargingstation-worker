@@ -183,6 +183,9 @@ def sample(ctx, slot, client, folder, audit=None):
     except CollectionError as exc:
         result['error'] = exc.code
     result.update(calls=client.budget.used, retries=client.budget.retries)
+    if (result.get('error') == 'NETWORK_ERROR' and result['calls'] == 2
+            and client.connect_timeouts == [1, 2]):
+        result['connectExhausted'] = True
     return result
 
 
@@ -226,7 +229,12 @@ def main():
             ctx['samples'].append(item)
             print('EV shadow sample', json.dumps(item), flush=True)
             streak = streak+1 if item.get('error')=='NETWORK_ERROR' else 0
-            if streak == 3 and slot+1 < stop:
+            # Keep the original three-minute threshold on a working runner.
+            # A replacement unable to establish either connection is still
+            # part of the same outage. Do not spend three more minutes there.
+            failed_probe = (slot == first and handoffs and handoffs[-1]['cause']=='network'
+                            and item.get('connectExhausted') and streak == 1)
+            if (streak == 3 or failed_probe) and slot+1 < stop:
                 if sum(h['cause']=='network' for h in handoffs) < ROTATIONS:
                     break
                 print('EV shadow rotation budget exhausted', slot, flush=True)

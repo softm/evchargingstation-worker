@@ -332,6 +332,8 @@ class OpenDataClient:
         self.page_size = page_size
         self.timeout = timeout
         self.network_retry_timeout = network_retry_timeout
+        # Batch-local copies share telemetry with the caller, never exception text.
+        self.connect_timeouts = []
         self.retries = retries
         self.opener = opener
         self.clock = clock
@@ -390,6 +392,9 @@ class OpenDataClient:
                     # Missing, unreadable or malformed bodies retain HTTP status.
                     pass
             except (URLError, TimeoutError, OSError, HTTPException) as exc:
+                if (operation == "getChargerStatus" and page_no == 1
+                        and isinstance(getattr(exc, "reason", exc), _StatusConnectTimeout)):
+                    self.connect_timeouts.append(attempt+1)
                 # Never include a raw exception, URL, credentials or response body.
                 if os.environ.get("EV_COMPARE_INPUT") == "true":
                     reason = getattr(exc, "reason", exc)
