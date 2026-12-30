@@ -31,8 +31,10 @@ export function diagnoseFailure(error,data){
   }
   return failure;
 }
-export function guardCoverage(result,regressed){
-  if(!regressed||!result.ok)return result;
+export function guardCoverage(result,regressed,conflicts){
+  if(!result.ok)return result;
+  if(conflicts)return {ok:false,reason:'STATUS_CONFLICT',chargers:conflicts};
+  if(!regressed)return result;
   return {ok:false,reason:'STATUS_REGRESSION',chargers:regressed};
 }
 export function compare(input,groups){
@@ -70,7 +72,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
       const groups=chargerIndex(stationGroups(bin('station-groups')),bin('charger-ids'));
       data=read(path);
       assert(data.coverage===candidate.coverage,'Coverage mismatch');
-      candidate.comparison=guardCoverage(compare(data,groups),candidate.statusRegressions);
+      candidate.comparison=guardCoverage(compare(data,groups),candidate.statusRegressions,candidate.statusConflicts);
     }
   }catch(error){
     candidate.comparison=diagnoseFailure(error,data);

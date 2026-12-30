@@ -122,12 +122,35 @@ def _is_older(new: dict[str, Any], old: dict[str, Any]) -> bool:
     return bool(old_changed and (not new_changed or new_changed < old_changed))
 
 
+def carry_conflict(prior, current, observation):
+    """Never let replay, a missing owner or an old page certify a disputed change."""
+    hold = prior.get("_statusConflict")
+    if not hold:
+        return
+    owner = text(observation.get("busiId"))
+    stamp = timestamp(observation.get("statUpdDt"))
+    if (owner and owner == hold["owner"] and stamp and stamp > hold["stamp"]
+            and text(observation.get("stat")) and parse_iso(observation.get("_observedAt"))):
+        current.pop("_statusConflict", None)
+    else:
+        current["_statusConflict"] = hold
+
+
 def guard_inventory_times(rows, previous):
     """Keep the validated high-water mark private until the source catches up."""
     for key, current in rows.items():
         prior = previous.get(key)
         if not prior:
             continue
+        if prior.get("_statusConflict") and (
+                not current.get("_statusConflict")
+                or current["_statusConflict"]["stamp"] < prior["_statusConflict"]["stamp"]):
+            # A replacement operator starts a different inventory identity.
+            owner = text(current.get("busiId"))
+            old_owner = prior["_statusConflict"]["owner"]
+            if not owner or not old_owner or owner == old_owner:
+                current = rows[key] = current.copy()
+                carry_conflict(prior, current, current)
         # Valid provider timestamps are sortable KST digits. Only parse
         # apparent reversals, not every unchanged row in a national scan.
         stamp = text(current.get("statUpdDt"))
@@ -178,13 +201,13 @@ def normalize_station(station_id: str, rows: list[dict[str, Any]]) -> dict[str, 
             "location": text(row.get("location")),
             "detailAddress": text(row.get("addrDetail")),
             # Regional coverage alone cannot reconfirm an older source value.
-            "status": "0" if row.get("_statusRegressed") else text(row.get("stat")) or "0",
+            "status": "0" if row.get("_statusRegressed") or row.get("_statusConflict") else text(row.get("stat")) or "0",
             **({"statusCoverageAt": row["_observedAt"]} if row.get("_statusRegressed") else {}),
             "statusChangedAt": timestamp(row.get("statUpdDt")),
             "observedAt": iso(parse_iso(row.get("_observedAt"))) if parse_iso(row.get("_observedAt")) else None,
             "lastStartedAt": timestamp(row.get("lastTsdt")),
             "lastEndedAt": timestamp(row.get("lastTedt")),
-            "currentStartedAt": timestamp(row.get("nowTsdt")),
+            "currentStartedAt": None if row.get("_statusConflict") else timestamp(row.get("nowTsdt")),
         })
     return {
         "id": station_id,
@@ -316,6 +339,10 @@ class Collector:
             key = record_key(incoming)
             if key in rows:
                 raise CollectionError("DUPLICATE_INVENTORY", "전체 목록에 중복 충전기 식별자가 있어 누락 여부를 확정하지 못했습니다.")
+            # A public inventory row cannot supply our private conflict marker.
+            if "_statusConflict" in incoming:
+                incoming = incoming.copy()
+                del incoming["_statusConflict"]
             rows[key] = incoming
         rows = {key: row for key, row in rows.items() if flag(row.get("delYn")) is not True}
         if not rows:
@@ -373,6 +400,16 @@ class Collector:
                 continue
             rows[key] = {**previous, **{key: value for key, value in incoming.items() if key in STATUS_FIELDS}}
             rows[key].pop("_statusRegressed", None)
+            # Keep the raw merge for identical-input diagnostics. Mask only the
+            # public projection, including status shards derived from it.
+            carry_conflict(previous, rows[key], incoming)
+            if (text(incoming.get("statUpdDt")) == text(previous.get("statUpdDt"))
+                    and text(previous.get("stat")) and text(previous.get("stat")) != text(incoming["stat"])):
+                stamp = timestamp(incoming["statUpdDt"])
+                hold = previous.get("_statusConflict")
+                if not hold or stamp > hold["stamp"]:
+                    rows[key]["_statusConflict"] = dict(
+                        stamp=stamp, owner=previous_busi or incoming_busi)
         state = {
             **old,
             "rows": rows,
@@ -427,6 +464,9 @@ class Collector:
         regressed = sum(1 for r in state["rows"].values() if r.get("_statusRegressed"))
         if regressed:
             manifest["statusRegressions"] = regressed
+        conflicts = sum(1 for r in state["rows"].values() if r.get("_statusConflict"))
+        if conflicts:
+            manifest["statusConflicts"] = conflicts
         invalid_locations = 0
         for code, items in sorted(grouped.items()):
             items.sort(key=lambda item: (item["name"], item["id"]))

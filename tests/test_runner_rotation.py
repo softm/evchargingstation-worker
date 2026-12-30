@@ -13,7 +13,7 @@ from server.client import CollectionError
 
 
 class Rotation(TestCase):
-    def simulate(self, failures, corrupt=False, exhausted=(), regressed=0):
+    def simulate(self, failures, corrupt=False, exhausted=(), regressed=0, conflicts=0):
         seen = []
         def observe(ctx, slot, *_):
             seen.append(slot)
@@ -33,7 +33,8 @@ class Rotation(TestCase):
                 GITHUB_RUN_ATTEMPT='1', GITHUB_SHA='abc', GITHUB_RUN_ID='123',
                 GITHUB_OUTPUT='output', DAY_LIMIT='30000', DATA_GO_KR_SERVICE_KEY='test')), \
                 patch.object(day, 'initial', return_value=dict(
-                    coverage='2026-12-31T06:30:00Z', samples=[], rows={}, baseRegressions=regressed, run='123', sha='abc', generation='base')), \
+                    coverage='2026-12-31T06:30:00Z', samples=[], rows={}, baseRegressions=regressed,
+                    baseConflicts=conflicts, run='123', sha='abc', generation='base')), \
                 patch.object(day.time, 'time', return_value=1798698600), patch.object(day, 'sample', observe), redirect_stdout(io.StringIO()):
             old = os.getcwd()
             try:
@@ -46,8 +47,9 @@ class Rotation(TestCase):
                     os.environ['PREVIOUS'] = 'bad' if corrupt else Path('output').read_text().splitlines()[-1].split('=')[1]
                 data = json.loads(Path('minute-day.json').read_bytes())
                 self.assertEqual(seen, list(range(1441)))
-                self.assertEqual(rc, int(bool(failures or regressed)))
-                self.assertEqual(data['summary']['passed'], not (failures or regressed))
+                self.assertEqual(rc, int(bool(failures or regressed or conflicts)))
+                self.assertEqual(data['summary']['passed'], not (failures or regressed or conflicts))
+                self.assertEqual(data['summary']['baseConflicts'], conflicts)
                 self.assertEqual(data['summary']['baseRegressions'], regressed)
                 self.assertEqual(data['summary']['invalid'], sorted(failures))
                 return [h['next'] for h in data['handoffs'] if h['cause']=='network']
@@ -64,6 +66,7 @@ class Rotation(TestCase):
 
     def test_unverified_base_still_finishes_every_slot_without_passing(self):
         self.assertEqual(self.simulate({}, regressed=1), [])
+        self.assertEqual(self.simulate({}, conflicts=1), [])
 
     def test_full_day_clean(self):
         self.assertEqual(self.simulate({}), [])
