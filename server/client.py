@@ -11,7 +11,7 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event, Lock
+from threading import Condition, Event, Lock
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException, HTTPSConnection
@@ -327,6 +327,36 @@ class _InventoryAborted(Exception):
     """A sibling already failed this batch and will surface the original error."""
 
 
+class _InventoryGate:
+    """Drain concurrent pages before a last retry, without adding calls."""
+    def __init__(self):
+        self.condition = Condition()
+        self.active = self.waiting = 0
+        self.exclusive = False
+
+    def enter(self):
+        with self.condition:
+            self.condition.wait_for(lambda: not self.waiting and not self.exclusive)
+            self.active += 1
+
+    def isolate(self):
+        with self.condition:
+            # Drop our shared position before waiting. Two pages can both
+            # reach the final attempt and must not wait on each other.
+            self.active -= 1
+            self.waiting += 1
+            self.condition.wait_for(lambda: not self.active)
+            self.waiting -= 1
+            self.active = 1
+            self.exclusive = True
+
+    def leave(self):
+        with self.condition:
+            self.active -= 1
+            self.exclusive = False
+            self.condition.notify_all()
+
+
 class OpenDataClient:
     def __init__(
         self,
@@ -362,6 +392,7 @@ class OpenDataClient:
         self.connect_timeouts = []
         # Only the minute audit opts in. Shallow batch copies share the trace.
         self._inventory_abort: Event | None = None
+        self._inventory_gate: _InventoryGate | None = None
         self.request_trace = None
         self.request_deadline = None
         self.retries = retries
@@ -404,7 +435,12 @@ class OpenDataClient:
         # the final retry. Keep the production 80s timeout sum.
         large_first = bounded and page_no == 1 and self.page_size >= 7500 and self.retries == 2
         timeout = min(30 if large_first else 20, self.timeout) if bounded else self.timeout
+        header_resets = 0
         for attempt in range(self.retries + 1):
+            if (inventory_probe and self._inventory_gate is not None
+                    and attempt == self.retries == 2 and header_resets == 2):
+                self._inventory_gate.isolate()
+                # Recheck deadline and sibling failure before charging.
             if self.request_deadline is not None and time.time() >= self.request_deadline:
                 raise CollectionError("SLOT_OVERRUN", "The minute ended before this attempt.")
             if abort is not None and abort.is_set():
@@ -444,12 +480,15 @@ class OpenDataClient:
                     # Missing, unreadable or malformed bodies retain HTTP status.
                     pass
             except (URLError, TimeoutError, OSError, HTTPException) as exc:
-                setup_timeout = isinstance(getattr(exc, "reason", exc), _StatusConnectTimeout)
+                reason = getattr(exc, "reason", exc)
+                setup_timeout = isinstance(reason, _StatusConnectTimeout)
+                if (stage == "request" and isinstance(reason, ConnectionResetError)
+                        and getattr(reason, "ev_stage", None) == "headers"):
+                    header_resets += 1
                 if operation == "getChargerStatus" and page_no == 1 and setup_timeout:
                     self.connect_timeouts.append(attempt+1)
                 # Never include a raw exception, URL, credentials or response body.
                 if trace is not None or os.environ.get("EV_COMPARE_INPUT") == "true":
-                    reason = getattr(exc, "reason", exc)
                     category = "timeout" if isinstance(reason, TimeoutError) else "transport"
                     if isinstance(reason, socket.gaierror):
                         category = "dns"
@@ -522,6 +561,7 @@ class OpenDataClient:
         # Keep the signal local to this batch, including for client subclasses.
         worker = copy(self)
         failed = worker._inventory_abort = Event()
+        gate = worker._inventory_gate = _InventoryGate()
 
         def read(number: int) -> list[dict[str, Any]]:
             page = worker._page("getChargerInfo", number, parameters)
@@ -538,9 +578,10 @@ class OpenDataClient:
             # map yields in page order. Signal terminal errors in the worker
             # so a slow earlier page cannot keep the rest of the queue active.
             def guarded_read(number: int) -> list[dict[str, Any]]:
-                if failed.is_set():
-                    return []
+                gate.enter()
                 try:
+                    if failed.is_set():
+                        return []
                     return read(number)
                 except _InventoryAborted:
                     # pool.map still raises the sibling's terminal error.
@@ -548,6 +589,8 @@ class OpenDataClient:
                 except Exception:
                     failed.set()
                     raise
+                finally:
+                    gate.leave()
 
             # Only the inventory is parallelized. The rolling 10-minute state
             # window is still fetched sequentially to preserve its semantics.
