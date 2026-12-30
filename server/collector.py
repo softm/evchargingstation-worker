@@ -122,6 +122,31 @@ def _is_older(new: dict[str, Any], old: dict[str, Any]) -> bool:
     return bool(old_changed and (not new_changed or new_changed < old_changed))
 
 
+def guard_inventory_times(rows, previous):
+    """Keep the validated high-water mark private until the source catches up."""
+    for key, current in rows.items():
+        prior = previous.get(key)
+        if not prior:
+            continue
+        # Valid provider timestamps are sortable KST digits. Only parse
+        # apparent reversals, not every unchanged row in a national scan.
+        stamp = text(current.get("statUpdDt"))
+        older_than = text(prior.get("statUpdDt"))
+        if not stamp or stamp >= older_than or not timestamp(stamp) or not timestamp(older_than):
+            continue
+        owner = text(current.get("busiId"))
+        if not owner or owner != text(prior.get("busiId")) or not parse_iso(prior.get("_observedAt")):
+            continue
+        # Retain current inventory attributes, never restore deleted rows.
+        held = current.copy()
+        for field in STATUS_FIELDS - {"statId", "chgerId", "busiId"}:
+            held.pop(field, None)
+            if field in prior:
+                held[field] = prior[field]
+        held["_statusRegressed"] = True
+        rows[key] = held
+
+
 def _first(rows: list[dict[str, Any]], field: str) -> str:
     return next((text(row.get(field)) for row in rows if text(row.get(field))), "")
 
@@ -152,7 +177,9 @@ def normalize_station(station_id: str, rows: list[dict[str, Any]]) -> dict[str, 
             "floorType": text(row.get("floorType")),
             "location": text(row.get("location")),
             "detailAddress": text(row.get("addrDetail")),
-            "status": text(row.get("stat")) or "0",
+            # Regional coverage alone cannot reconfirm an older source value.
+            "status": "0" if row.get("_statusRegressed") else text(row.get("stat")) or "0",
+            **({"statusCoverageAt": row["_observedAt"]} if row.get("_statusRegressed") else {}),
             "statusChangedAt": timestamp(row.get("statUpdDt")),
             "observedAt": iso(parse_iso(row.get("_observedAt"))) if parse_iso(row.get("_observedAt")) else None,
             "lastStartedAt": timestamp(row.get("lastTsdt")),
@@ -341,7 +368,11 @@ class Collector:
                 raise CollectionError("ID_COLLISION", "같은 충전기 식별자의 운영기관이 변경되어 전체 재동기화가 필요합니다.")
             if _is_older(incoming, previous):
                 continue
+            if previous.get("_statusRegressed") and (
+                    not incoming_busi or incoming_busi != previous_busi or not parse_iso(incoming.get("_observedAt"))):
+                continue
             rows[key] = {**previous, **{key: value for key, value in incoming.items() if key in STATUS_FIELDS}}
+            rows[key].pop("_statusRegressed", None)
         state = {
             **old,
             "rows": rows,
@@ -393,6 +424,9 @@ class Collector:
             "freshnessThresholdSeconds": 600, "regions": [], "warnings": [],
             "dataCompleteness": completeness,
         }
+        regressed = sum(1 for r in state["rows"].values() if r.get("_statusRegressed"))
+        if regressed:
+            manifest["statusRegressions"] = regressed
         invalid_locations = 0
         for code, items in sorted(grouped.items()):
             items.sort(key=lambda item: (item["name"], item["id"]))
@@ -460,6 +494,10 @@ class Collector:
                         if error.code not in {"NEW_CHARGER", "ID_COLLISION", "STATUS_GAP"}:
                             raise
                         operation = "full-recovery"
+                        # A failed inventory would otherwise hide the original
+                        # trigger. Log only the code from the allowlist above.
+                        if os.environ.get("EV_COMPARE_INPUT") == "true":
+                            print("EV full recovery trigger", error.code, flush=True)
                         state, batch = self._full(len(previous.get("rows", {})))
                 # A long inventory scan can spend most of the freshness window
                 # before Pages is built. Catch up once within the same budget.
@@ -480,6 +518,8 @@ class Collector:
                         if error.code in {"NEW_CHARGER", "ID_COLLISION", "STATUS_GAP"}:
                             state["needsFullRefresh"] = True
                 audit = inventory_audit(batch, self.client.page_size) if inventory_pages else None
+                if inventory_pages and previous:
+                    guard_inventory_times(state["rows"], previous["rows"])
                 manifest = self._publish(state)
             except (CollectionError, OSError) as exc:
                 # A failed transport has not touched the previous snapshot. The

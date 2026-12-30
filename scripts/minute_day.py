@@ -107,6 +107,7 @@ def initial(limit):
                     busiId=text(r.get('busiId'))) for k,r in base['rows'].items()
             if text(r.get('delYn')).upper() != 'Y'}
     return dict(rows=rows, coverage=base['statusCoverageAt'], generation=base['releaseId'],
+                baseRegressions=sum(1 for r in base['rows'].values() if r.get('_statusRegressed')),
                 samples=[], sha=os.environ['GITHUB_SHA'], run=os.environ['GITHUB_RUN_ID'])
 
 
@@ -311,7 +312,8 @@ def main():
     inventory = ctx.get('inventoryHistory', [])
     report['unverifiedInventoryEvents'] = len(inventory)
     report['withoutInventoryFollowup'] = sum('followup' not in e for e in inventory)
-    if ctx['correctionHistory'] or inventory:
+    report['baseRegressions'] = ctx.get('baseRegressions', 0)
+    if ctx['correctionHistory'] or inventory or report['baseRegressions']:
         report['passed'] = False
     report['kstCalls'] = {day: sum(s['calls'] for s in ctx['samples'] if s['kst']==day) for day in DATES}
     report['handoffGaps'] = [round(ctx['samples'][n]['start'] - ctx['samples'][n-1]['start'], 3)

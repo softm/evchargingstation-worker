@@ -31,6 +31,10 @@ export function diagnoseFailure(error,data){
   }
   return failure;
 }
+export function guardCoverage(result,regressed){
+  if(!regressed||!result.ok)return result;
+  return {ok:false,reason:'STATUS_REGRESSION',chargers:regressed};
+}
 export function compare(input,groups){
   const sets=new Map(),out=new Map();
   const m={changes:0,missed:0};
@@ -66,7 +70,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
       const groups=chargerIndex(stationGroups(bin('station-groups')),bin('charger-ids'));
       data=read(path);
       assert(data.coverage===candidate.coverage,'Coverage mismatch');
-      candidate.comparison=compare(data,groups);
+      candidate.comparison=guardCoverage(compare(data,groups),candidate.statusRegressions);
     }
   }catch(error){
     candidate.comparison=diagnoseFailure(error,data);

@@ -1,9 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {compare,diagnoseFailure} from '../scripts/compare-batch.mjs';
+import {compare,diagnoseFailure,guardCoverage} from '../scripts/compare-batch.mjs';
 import {extendComparison} from '../scripts/gate.mjs';
 
 const groups={column:()=> 'g01',accepts:()=>true};
+
+test('an unresolved inventory reversal invalidates even a matching delta',()=>{
+  const match={ok:true,coverage:'2026-12-30T09:35:22Z'};
+  const blocked=guardCoverage(match,9367);
+  assert.deepEqual(blocked,{ok:false,reason:'STATUS_REGRESSION',chargers:9367});
+  assert.equal(extendComparison({comparison:blocked,coverage:match.coverage}),null);
+  assert.equal(guardCoverage(match,0),match);
+  const failed={ok:false,reason:'STATUS_CONFLICT',conflicts:{chargers:1}};
+  assert.equal(guardCoverage(failed,1),failed);
+});
 const station='ANON_STATION',charger='ANON_CHARGER';
 const changed='2026-12-28T15:44:10Z';
 const baseline=(id=charger,code='2')=>[station,id,code,changed,'2026-12-28T15:44:39Z'];

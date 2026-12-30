@@ -125,7 +125,7 @@ class StatusConnectionTests(unittest.TestCase):
             self.assertEqual(conn.timeout, read_timeout)
             sock.settimeout.assert_called_once_with(read_timeout)
 
-    def test_only_the_first_status_page_uses_the_short_connect_timeout(self):
+    def test_first_page_connect_limits_do_not_change_later_pages(self):
         import io
         import os
         from contextlib import redirect_stdout
@@ -135,7 +135,8 @@ class StatusConnectionTests(unittest.TestCase):
 
         for operation, page, expected in (("getChargerStatus", 1, [8, 8, 8]),
                                           ("getChargerStatus", 2, [20, 30, 30]),
-                                          ("getChargerInfo", 1, [30, 60, 60])):
+                                          ("getChargerInfo", 1, [8, 8, 8]),
+                                          ("getChargerInfo", 2, [30, 60, 60])):
             timeouts = []
 
             def offline(conn):
@@ -152,6 +153,8 @@ class StatusConnectionTests(unittest.TestCase):
                     patch("http.client.HTTPSConnection.connect", offline), redirect_stdout(log):
                 with self.assertRaises(CollectionError) as failure:
                     client._page(operation, page, {})
+            if operation == "getChargerInfo":
+                self.assertEqual(client.connect_timeouts, [])
             self.assertEqual(timeouts, expected)
             self.assertEqual(failure.exception.code, "NETWORK_ERROR")
             self.assertEqual((client.budget.used, client.budget.retries), (3, 2))
@@ -180,3 +183,36 @@ class StatusConnectionTests(unittest.TestCase):
         self.assertIn("stage request", log.getvalue())
         self.assertIn("stage body", log.getvalue())
         self.assertNotIn("test-private", log.getvalue())
+
+    def test_inventory_probe_preserves_read_retries_and_never_rotates_status(self):
+        import io
+        from unittest.mock import patch
+        from server.client import _StatusConnection
+
+        reads = []
+        def response(handler, request):
+            conn = _StatusConnection("example.invalid", timeout=request.timeout)
+            conn.connect()
+            reads.append(conn.sock.settimeout.call_args.args[0])
+            if len(reads) < 3:
+                raise TimeoutError("slow response")
+            result = io.BytesIO(b'{"resultCode":"00","pageNo":1,"totalCount":0,"items":{"item":[]}}')
+            result.msg = "OK"
+            result.code = 200
+            result.info = lambda: {}
+            return result
+
+        def connected(conn):
+            self.assertEqual(conn.timeout, 8)
+            conn.sock = Mock()
+
+        client = OpenDataClient("test", status_page_size=7500,
+                                network_retry_timeout=60, sleeper=lambda _: None)
+        with patch("server.client.API_BASE", "https://example.invalid"), \
+                patch("server.client._StatusHTTPSHandler.https_open", response), \
+                patch("http.client.HTTPSConnection.connect", connected), \
+                patch("socket.create_connection", side_effect=AssertionError("unexpected network")):
+            self.assertEqual(client.fetch_all("getChargerInfo").total_count, 0)
+        self.assertEqual(reads, [30, 60, 60])
+        self.assertEqual(client.connect_timeouts, [])
+        self.assertEqual((client.budget.used, client.budget.retries), (3, 2))
