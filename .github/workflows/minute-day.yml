@@ -1,4 +1,4 @@
-name: EV minute 24h correction audit
+name: EV minute 24h network recovery audit
 on:
   push:
     branches: [main]
@@ -6,20 +6,20 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ev-one-day-shadow-audit-v3
+  group: ev-one-day-shadow-audit-v4
   cancel-in-progress: false
 jobs:
   s0:
     if: >-
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, '[ev-audit-20261229]') &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
     timeout-minutes: 315
-    outputs:
+    outputs: &outputs
       digest: ${{ steps.observe.outputs.digest }}
-    steps:
+    steps: &observe
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -27,6 +27,13 @@ jobs:
             scripts
             server
       - uses: actions/cache/restore@v6.1.0
+        if: github.job != 's0'
+        with:
+          fail-on-cache-miss: true
+          path: .minute-shadow
+          key: ev-shadow-${{ github.run_id }}-${{ env.PREVIOUS }}
+      - uses: actions/cache/restore@v6.1.0
+        if: github.job == 's0'
         with:
           fail-on-cache-miss: true
           path: |
@@ -36,169 +43,15 @@ jobs:
           restore-keys: ev-data-v2-
       - id: observe
         env:
+          EV_COMPARE_INPUT: 'true'
           DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
           DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
         run: python3 -m scripts.minute_day
-      - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('minute-corrections.json') != ''
-        with:
-          name: minute-corrections-${{ github.job }}
-          path: minute-corrections.json
-          retention-days: 7
-          if-no-files-found: error
       - uses: actions/cache/save@v6.1.0
+        if: steps.observe.outputs.digest != ''
         with:
           path: .minute-shadow
-          key: ev-shadow-${{ github.run_id }}-0
-  s1:
-    needs: s0
-    if: >-
-      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, '[ev-audit-20261229]') &&
-      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
-      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
-    runs-on: ubuntu-latest
-    timeout-minutes: 315
-    outputs:
-      digest: ${{ steps.observe.outputs.digest }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            scripts
-            server
-      - uses: actions/cache/restore@v6.1.0
-        with:
-          fail-on-cache-miss: true
-          path: .minute-shadow
-          key: ev-shadow-${{ github.run_id }}-0
-      - id: observe
-        env:
-          DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
-          PREVIOUS: ${{ needs.s0.outputs.digest }}
-          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
-        run: python3 -m scripts.minute_day
-      - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('minute-corrections.json') != ''
-        with:
-          name: minute-corrections-${{ github.job }}
-          path: minute-corrections.json
-          retention-days: 7
-          if-no-files-found: error
-      - uses: actions/cache/save@v6.1.0
-        with:
-          path: .minute-shadow
-          key: ev-shadow-${{ github.run_id }}-1
-  s2:
-    needs: s1
-    if: >-
-      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, '[ev-audit-20261229]') &&
-      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
-      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
-    runs-on: ubuntu-latest
-    timeout-minutes: 315
-    outputs:
-      digest: ${{ steps.observe.outputs.digest }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            scripts
-            server
-      - uses: actions/cache/restore@v6.1.0
-        with:
-          fail-on-cache-miss: true
-          path: .minute-shadow
-          key: ev-shadow-${{ github.run_id }}-1
-      - id: observe
-        env:
-          DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
-          PREVIOUS: ${{ needs.s1.outputs.digest }}
-          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
-        run: python3 -m scripts.minute_day
-      - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('minute-corrections.json') != ''
-        with:
-          name: minute-corrections-${{ github.job }}
-          path: minute-corrections.json
-          retention-days: 7
-          if-no-files-found: error
-      - uses: actions/cache/save@v6.1.0
-        with:
-          path: .minute-shadow
-          key: ev-shadow-${{ github.run_id }}-2
-  s3:
-    needs: s2
-    if: >-
-      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, '[ev-audit-20261229]') &&
-      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
-      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
-    runs-on: ubuntu-latest
-    timeout-minutes: 315
-    outputs:
-      digest: ${{ steps.observe.outputs.digest }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            scripts
-            server
-      - uses: actions/cache/restore@v6.1.0
-        with:
-          fail-on-cache-miss: true
-          path: .minute-shadow
-          key: ev-shadow-${{ github.run_id }}-2
-      - id: observe
-        env:
-          DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
-          PREVIOUS: ${{ needs.s2.outputs.digest }}
-          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
-        run: python3 -m scripts.minute_day
-      - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('minute-corrections.json') != ''
-        with:
-          name: minute-corrections-${{ github.job }}
-          path: minute-corrections.json
-          retention-days: 7
-          if-no-files-found: error
-      - uses: actions/cache/save@v6.1.0
-        with:
-          path: .minute-shadow
-          key: ev-shadow-${{ github.run_id }}-3
-  s4:
-    needs: s3
-    if: >-
-      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      contains(github.event.head_commit.message, '[ev-audit-20261229]') &&
-      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
-      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
-    runs-on: ubuntu-latest
-    timeout-minutes: 315
-    outputs:
-      digest: ${{ steps.observe.outputs.digest }}
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            scripts
-            server
-      - uses: actions/cache/restore@v6.1.0
-        with:
-          fail-on-cache-miss: true
-          path: .minute-shadow
-          key: ev-shadow-${{ github.run_id }}-3
-      - id: observe
-        env:
-          DAY_LIMIT: ${{ vars.MAX_API_CALLS_PER_DAY || '30000' }}
-          PREVIOUS: ${{ needs.s3.outputs.digest }}
-          DATA_GO_KR_SERVICE_KEY: ${{ secrets.DATA_GO_KR_SERVICE_KEY }}
-        run: python3 -m scripts.minute_day
+          key: ev-shadow-${{ github.run_id }}-${{ steps.observe.outputs.digest }}
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('minute-corrections.json') != ''
         with:
@@ -207,9 +60,163 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && hashFiles('minute-day.json') != ''
         with:
           name: minute-day
           path: minute-day.json
           retention-days: 7
           if-no-files-found: error
+  s1:
+    needs: s0
+    if: >-
+      needs.s0.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s0.outputs.digest }}
+    outputs: *outputs
+    steps: *observe
+  s2:
+    needs: s1
+    if: >-
+      needs.s1.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s1.outputs.digest }}
+    outputs: *outputs
+    steps: *observe
+  s3:
+    needs: s2
+    if: >-
+      needs.s2.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s2.outputs.digest }}
+    outputs: *outputs
+    steps: *observe
+  s4:
+    needs: s3
+    if: >-
+      needs.s3.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s3.outputs.digest }}
+    outputs: *outputs
+    steps: *observe
+  s5:
+    needs: s4
+    if: >-
+      needs.s4.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s4.outputs.digest }}
+    outputs: *outputs
+    steps: *observe
+  s6:
+    needs: s5
+    if: >-
+      needs.s5.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s5.outputs.digest }}
+    outputs: *outputs
+    steps: *observe
+  s7:
+    needs: s6
+    if: >-
+      needs.s6.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s6.outputs.digest }}
+    outputs: *outputs
+    steps: *observe
+  s8:
+    needs: s7
+    if: >-
+      needs.s7.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s7.outputs.digest }}
+    outputs: *outputs
+    steps: *observe
+  s9:
+    needs: s8
+    if: >-
+      needs.s8.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s8.outputs.digest }}
+    outputs: *outputs
+    steps: *observe
+  s10:
+    needs: s9
+    if: >-
+      needs.s9.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s9.outputs.digest }}
+    outputs: *outputs
+    steps: *observe
+  s11:
+    needs: s10
+    if: >-
+      needs.s10.outputs.digest != '' &&
+      github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
+      contains(github.event.head_commit.message, '[ev-rotate-20261230]') &&
+      vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
+      (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    env:
+      PREVIOUS: ${{ needs.s10.outputs.digest }}
+    outputs: *outputs
+    steps: *observe

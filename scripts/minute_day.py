@@ -22,12 +22,22 @@ SLOT_LIMIT = 6
 # Two earlier measurements remain live on their original SHAs.
 # Maximum per minute: original 3, recovery 6, correction audit 6.
 RESERVE = (LAST + 1) * (3 + 6 + SLOT_LIMIT)
-DATES = ('2026-12-29', '2026-12-30')
+DATES = ('2026-12-30', '2026-12-31')
+ROTATIONS = 6
+SEGMENTS = 6 + ROTATIONS
+# Run 52545141225 slots 0..863 consumed 1190 of 5184 reserved calls.
+# Reuse at most 540*6 of those 3994 unused calls after 15:00 KST.
+def allowance(day):
+    if day in ('2026-12-29', '2026-12-30'):
+        return RESERVE
+    return (LAST+1)*SLOT_LIMIT if day == DATES[1] else 0
+
 
 
 def ceiling(limit, day):
     # Separate trial allowance, even if the runner crosses KST midnight.
-    return limit - RESERVE if day in DATES and limit > RESERVE + 100 else limit
+    reserve = allowance(day)
+    return limit - reserve if limit > reserve + 100 else limit
 
 
 def check_batch(folder, rows, batch, coverage, audit=None, source='primary'):
@@ -77,7 +87,7 @@ def initial(limit):
     cache = Path('.cache/evchargingstation')
     ledger = json.loads((cache/'budget.json').read_bytes())
     today = utcnow().astimezone(KST).date().isoformat()
-    require(today == DATES[0] and limit > RESERVE+100 and ledger['date'] <= today
+    require(utcnow().astimezone(KST).hour >= 15 and today == DATES[0] and limit > RESERVE+100 and ledger['date'] <= today
             and (ledger['date'] < today or 0 <= ledger['calls'] <= ceiling(limit, today)-100),
             'NO_HEADROOM')
     base = json.loads((cache/'state.json').read_bytes())
@@ -170,19 +180,26 @@ def sample(ctx, slot, client, folder, audit=None):
 
 def main():
     part = int(os.environ['GITHUB_JOB'][1:])
-    require(0 <= part < 5 and os.environ['GITHUB_RUN_ATTEMPT']=='1', 'BAD_PART')
+    require(0 <= part < SEGMENTS and os.environ['GITHUB_RUN_ATTEMPT']=='1', 'BAD_PART')
     ROOT.mkdir(exist_ok=True)
     if part == 0:
         ctx = initial(int(os.environ['DAY_LIMIT']))
         ctx['anchor'] = int(time.time()+52)//60*60+10
     else:
         ctx = read(ROOT, dict(name='checkpoint.gz', sha256=os.environ['PREVIOUS']))
-    first = part*WIDTH
+    first = len(ctx['samples'])
+    handoffs = ctx.setdefault('handoffs', [])
+    stop = 5 if first < 5 else min((first//WIDTH + 1)*WIDTH, LAST)
+    if stop == LAST:
+        stop += 1
+    streak = 0
     require(ctx['sha']==os.environ['GITHUB_SHA'] and ctx['run']==os.environ['GITHUB_RUN_ID']
-            and len(ctx['samples'])==first, 'BAD_HANDOFF')
+            and len(handoffs)==part and first < LAST+1
+            and (not part or handoffs[-1]['next']==first)
+            and all(s['slot']==i for i,s in enumerate(ctx['samples'])), 'BAD_HANDOFF')
     print('EV shadow anchor', ctx['anchor'], ctx['generation'], 'part', part, flush=True)
     with TemporaryDirectory() as tmp:
-        for slot in range(first, first+WIDTH+int(part==4)):
+        for slot in range(first, stop):
             client = ShadowClient(os.environ['DATA_GO_KR_SERVICE_KEY'], budget=CallBudget(SLOT_LIMIT, SLOT_LIMIT),
                                     page_size=9999, status_page_size=9999, timeout=12,
                                     retries=1, network_retry_timeout=10)
@@ -199,7 +216,16 @@ def main():
                     lastAuditSlot=slot, counts=counts(history), events=history))
             ctx['samples'].append(item)
             print('EV shadow sample', json.dumps(item), flush=True)
-    if part != 4:
+            streak = streak+1 if item.get('error')=='NETWORK_ERROR' else 0
+            if streak == 3 and slot+1 < stop:
+                if sum(h['cause']=='network' for h in handoffs) < ROTATIONS:
+                    break
+                print('EV shadow rotation budget exhausted', slot, flush=True)
+    cursor = len(ctx['samples'])
+    if cursor <= LAST:
+        require(part+1 < SEGMENTS, 'NO_SEGMENTS')
+        handoffs.append(dict(next=cursor, cause='network' if cursor < stop else 'scheduled'))
+        print('EV shadow handoff', json.dumps(handoffs[-1]), flush=True)
         digest = save(ROOT, 'checkpoint.gz', ctx)['sha256']
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
             print('digest='+digest, file=out)
@@ -210,9 +236,9 @@ def main():
     report['kstCalls'] = {day: sum(s['calls'] for s in ctx['samples'] if s['kst']==day) for day in DATES}
     report['handoffGaps'] = [round(ctx['samples'][n]['start'] - ctx['samples'][n-1]['start'], 3)
                               if all('start' in s for s in ctx['samples'][n-1:n+1]) else None
-                              for n in range(WIDTH, len(ctx['samples']), WIDTH) if n < LAST]
+                              for n in (h['next'] for h in handoffs) if n < cursor]
     print('EV shadow summary', json.dumps(report), flush=True)
-    if part==4:
+    if cursor == LAST+1:
         del ctx['rows']
         Path('minute-day.json').write_text(json.dumps(dict(**ctx, summary=report)))
         return 0 if report['passed'] else 1
