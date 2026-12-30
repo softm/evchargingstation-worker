@@ -6,6 +6,48 @@ from server.client import OpenDataClient, CollectionError, CallBudget
 
 
 class CollectionRecovery(unittest.TestCase):
+    def test_connection_setup_does_not_split_recovered_status_page(self):
+        import io, json
+        from urllib.error import URLError
+        from urllib.parse import urlsplit, parse_qs
+        from server.client import _StatusConnectTimeout
+
+        for size, attempts in [(7500, 3), (9999, 2)]:
+            with self.subTest(size=size):
+                budget = CallBudget(attempts, attempts)
+                requested = []
+                def respond(request, timeout):
+                    query = parse_qs(urlsplit(request.full_url).query)
+                    limit = int(query['numOfRows'][0])
+                    requested.append(limit)
+                    if len(requested) < attempts:
+                        raise URLError(_StatusConnectTimeout())
+                    rows = [dict(statId='S', chgerId=str(i)) for i in range(min(limit, 6000))]
+                    return io.BytesIO(json.dumps(dict(resultCode='00', pageNo=1,
+                        totalCount=6000, items=dict(item=rows))).encode())
+                client = OpenDataClient('test', status_page_size=size, budget=budget,
+                    network_retry_timeout=60, retries=attempts-1, opener=respond, sleeper=lambda _: None)
+                client.request_trace = []
+                batch = client.fetch_all('getChargerStatus', period=7)
+                self.assertEqual((len(batch.items), batch.pages), (6000, 1))
+                self.assertEqual(requested, [size] * attempts)
+                self.assertEqual([r['rows'] for r in client.request_trace], requested)
+                self.assertEqual([r.get('stage') for r in client.request_trace],
+                                 ['connect'] * (attempts-1) + [None])
+                self.assertEqual((budget.used, budget.retries), (attempts, attempts-1))
+
+    def test_setup_timeout_then_read_failure_still_reduces_page_size(self):
+        from server.client import _StatusConnectTimeout
+        client = OpenDataClient('test', status_page_size=7500, network_retry_timeout=60,
+            opener=Mock(side_effect=[_StatusConnectTimeout(), TimeoutError(), TimeoutError()]),
+            sleeper=lambda _: None)
+        client.request_trace = []
+        with self.assertRaisesRegex(CollectionError, 'NETWORK_ERROR'):
+            client.fetch_all('getChargerStatus', period=7)
+        self.assertEqual([r['rows'] for r in client.request_trace], [7500, 7500, 5000])
+        self.assertEqual(client.connect_timeouts, [1])
+        self.assertEqual((client.budget.used, client.budget.retries), (3, 2))
+
     def test_budget_and_page_timeout(self):
         for override, expected in [(None, [30, 30, 30]), (60, [30, 60, 60])]:
             budget = Mock()
