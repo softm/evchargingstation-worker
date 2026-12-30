@@ -281,7 +281,24 @@ class _StatusConnectTimeout(TimeoutError):
     """Connection setup expired before the API request could be sent."""
 
 
-class _StatusConnection(HTTPSConnection):
+class _ObservedConnection(HTTPSConnection):
+    """Mark failures at the socket boundary without retaining URLs or messages."""
+    def connect(self):
+        try:
+            super().connect()
+        except (OSError, HTTPException) as error:
+            error.ev_stage = "connect"
+            raise
+
+    def getresponse(self):
+        try:
+            return super().getresponse()
+        except (OSError, HTTPException) as error:
+            error.ev_stage = "headers"
+            raise
+
+
+class _StatusConnection(_ObservedConnection):
     def connect(self):
         # Reserve time for a fresh runner before the 10-minute checkpoint expires.
         # Keep the provider's existing, longer wait for headers and body.
@@ -294,6 +311,11 @@ class _StatusConnection(HTTPSConnection):
         finally:
             self.timeout = read_timeout
         self.sock.settimeout(read_timeout)
+
+
+class _ObservedHTTPSHandler(HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_ObservedConnection, req, context=self._context)
 
 
 class _StatusHTTPSHandler(HTTPSHandler):
@@ -334,6 +356,9 @@ class OpenDataClient:
         self.network_retry_timeout = network_retry_timeout
         # Batch-local copies share telemetry with the caller, never exception text.
         self.connect_timeouts = []
+        # Only the minute audit opts in. Shallow batch copies share the trace.
+        self.request_trace = None
+        self.request_deadline = None
         self.retries = retries
         self.opener = opener
         self.clock = clock
@@ -365,22 +390,35 @@ class OpenDataClient:
         # and keep inventory failures out of the status rotation signal.
         inventory_probe = (operation == "getChargerInfo" and self.status_page_size
                            and self.network_retry_timeout)
-        if (bounded or inventory_probe) and page_no == 1 and opener is urlopen:
-            opener = build_opener(_StatusHTTPSHandler()).open
+        if (bounded or inventory_probe) and opener is urlopen:
+            # Later pages retain their original connect and read limits.
+            handler = _StatusHTTPSHandler if page_no == 1 else _ObservedHTTPSHandler
+            opener = build_opener(handler()).open
         # Give the largest first page 30s instead of 20s, borrowing 10s
         # from the last, smaller retry. Keep the production 80s timeout sum.
         large_first = bounded and page_no == 1 and self.page_size >= 7500 and self.retries == 2
         timeout = min(30 if large_first else 20, self.timeout) if bounded else self.timeout
         for attempt in range(self.retries + 1):
+            if self.request_deadline is not None and time.time() >= self.request_deadline:
+                raise CollectionError("SLOT_OVERRUN", "The minute ended before this attempt.")
             self.budget.consume(operation, retry=attempt > 0)
+            trace = None
+            if self.request_trace is not None:
+                trace = dict(operation=operation, page=page_no, attempt=attempt+1, rows=self.page_size,
+                             period=parameters.get("period", 0), start=time.time())
+                self.request_trace.append(trace)
             stage = "request"
             started = time.monotonic()
             try:
                 with opener(request, timeout=timeout) as response:
                     stage = "body"
                     payload = response.read(MAX_RESPONSE_BYTES + 1)
+                if trace is not None:
+                    trace["response"] = time.time()
                 return parse_response(payload)
             except HTTPError as error:
+                if trace is not None:
+                    trace.update(kind="http", status=error.code)
                 failure = CollectionError("HTTP_ERROR", f"공공데이터 서버가 HTTP {int(error.code)} 오류를 반환했습니다.", retryable=error.code == 429 or 500 <= error.code < 600)
                 try:
                     with error:
@@ -401,7 +439,7 @@ class OpenDataClient:
                         and isinstance(getattr(exc, "reason", exc), _StatusConnectTimeout)):
                     self.connect_timeouts.append(attempt+1)
                 # Never include a raw exception, URL, credentials or response body.
-                if os.environ.get("EV_COMPARE_INPUT") == "true":
+                if trace is not None or os.environ.get("EV_COMPARE_INPUT") == "true":
                     reason = getattr(exc, "reason", exc)
                     category = "timeout" if isinstance(reason, TimeoutError) else "transport"
                     if isinstance(reason, socket.gaierror):
@@ -415,12 +453,22 @@ class OpenDataClient:
                     if isinstance(reason, _StatusConnectTimeout):
                         stage = "connect"
                         timeout = min(timeout, STATUS_CONNECT_SECONDS)
+                    elif stage == "request":
+                        stage = getattr(reason, "ev_stage", stage)
+                    if trace is not None:
+                        trace.update(kind=category, stage=stage)
+                if os.environ.get("EV_COMPARE_INPUT") == "true":
                     print("EV network", operation, "page", page_no, "attempt", attempt+1,
                           "window", parameters.get("period", 0), "rows", self.page_size, "seconds", timeout,
                           category, "stage", stage, "elapsed", round(time.monotonic() - started, 2), flush=True)
                 failure = CollectionError("NETWORK_ERROR", "공공데이터 서버 연결 또는 응답 수신에 실패했습니다.", retryable=True)
             except CollectionError as error:
                 failure = error
+                if trace is not None:
+                    trace["kind"] = "invalid_response"
+            finally:
+                if trace is not None:
+                    trace["finish"] = time.time()
             if not failure.retryable or attempt >= self.retries:
                 raise failure from None
             # Local to this page, including when inventory workers run in parallel.
@@ -435,7 +483,12 @@ class OpenDataClient:
                     request = Request(f"{API_BASE}/{operation}?{urlencode(query)}", headers=dict(request.header_items()))
             if large_first and attempt == 1:
                 timeout = min(20, timeout)
-            self.sleeper(min(2 ** attempt, 4))
+            delay = min(2 ** attempt, 4)
+            if self.request_deadline is not None and time.time() + delay >= self.request_deadline:
+                if trace is not None:
+                    trace["retryBlocked"] = "SLOT_OVERRUN"
+                raise failure from None
+            self.sleeper(delay)
         raise AssertionError("unreachable")
 
     def _parallel_inventory(self, **parameters: Any) -> Batch:

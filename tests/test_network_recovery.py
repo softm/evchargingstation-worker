@@ -153,14 +153,15 @@ class StatusConnectionTests(unittest.TestCase):
                     patch("http.client.HTTPSConnection.connect", offline), redirect_stdout(log):
                 with self.assertRaises(CollectionError) as failure:
                     client._page(operation, page, {})
-            if operation == "getChargerInfo":
-                self.assertEqual(client.connect_timeouts, [])
+            # Later pages identify the connect phase without triggering rotation.
+            rotation = [1, 2, 3] if operation == "getChargerStatus" and page == 1 else []
+            self.assertEqual(client.connect_timeouts, rotation)
             self.assertEqual(timeouts, expected)
             self.assertEqual(failure.exception.code, "NETWORK_ERROR")
             self.assertEqual((client.budget.used, client.budget.retries), (3, 2))
             self.assertNotIn("test-private", log.getvalue())
             self.assertNotIn("serviceKey", log.getvalue())
-            self.assertEqual(log.getvalue().count("stage connect"), 3 if expected[0] == 8 else 0)
+            self.assertEqual(log.getvalue().count("stage connect"), 3)
 
     def test_body_timeout_is_distinct_and_does_not_leak_payload(self):
         import io

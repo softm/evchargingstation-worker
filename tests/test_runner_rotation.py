@@ -20,7 +20,11 @@ class Rotation(TestCase):
             error = failures.get(slot)
             result = dict(slot=slot, start=ctx['anchor']+slot*60, calls=2 if error else 1,
                           ok=not error, rows=1, compared=1, different=0, kst=day.DATES[0])
+            start = result['start']
+            result['requests'] = [dict(start=start, response=start+1, finish=start+1,
+                                      operation='getChargerStatus', page=1, attempt=1)]
             if error:
+                result['requests'].append(dict(start=start+2, finish=start+3, kind='timeout'))
                 result['error'] = error
                 result['connectExhausted'] = slot in exhausted
             return result
