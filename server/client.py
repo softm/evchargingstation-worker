@@ -323,6 +323,10 @@ class _StatusHTTPSHandler(HTTPSHandler):
         return self.do_open(_StatusConnection, req, context=self._context)
 
 
+class _InventoryAborted(Exception):
+    """A sibling already failed this batch and will surface the original error."""
+
+
 class OpenDataClient:
     def __init__(
         self,
@@ -357,6 +361,7 @@ class OpenDataClient:
         # Batch-local copies share telemetry with the caller, never exception text.
         self.connect_timeouts = []
         # Only the minute audit opts in. Shallow batch copies share the trace.
+        self._inventory_abort: Event | None = None
         self.request_trace = None
         self.request_deadline = None
         self.retries = retries
@@ -366,6 +371,7 @@ class OpenDataClient:
         self.inventory_workers = inventory_workers
 
     def _page(self, operation: str, page_no: int, parameters: dict[str, Any]) -> Page:
+        abort = self._inventory_abort
         if operation not in {"getChargerInfo", "getChargerStatus"}:
             raise ValueError("Unsupported EvCharger operation")
         if operation == "getChargerStatus" and not 1 <= int(parameters.get("period", 5)) <= 10:
@@ -401,6 +407,8 @@ class OpenDataClient:
         for attempt in range(self.retries + 1):
             if self.request_deadline is not None and time.time() >= self.request_deadline:
                 raise CollectionError("SLOT_OVERRUN", "The minute ended before this attempt.")
+            if abort is not None and abort.is_set():
+                raise _InventoryAborted()
             self.budget.consume(operation, retry=attempt > 0)
             trace = None
             if self.request_trace is not None:
@@ -470,6 +478,10 @@ class OpenDataClient:
             finally:
                 if trace is not None:
                     trace["finish"] = time.time()
+            # Keep charges and diagnostics for in-flight requests. Once the
+            # batch is unusable, do not back off or start another attempt.
+            if abort is not None and abort.is_set():
+                raise _InventoryAborted()
             if not failure.retryable or attempt >= self.retries:
                 raise failure from None
             # Local to this page, including when inventory workers run in parallel.
@@ -507,8 +519,12 @@ class OpenDataClient:
             raise CollectionError("INCOMPLETE_PAGE", "전체 목록 첫 페이지의 항목 수가 누락됐습니다.")
         received = [{**item, "_observedAt": iso(self.clock())} for item in first.items]
 
+        # Keep the signal local to this batch, including for client subclasses.
+        worker = copy(self)
+        failed = worker._inventory_abort = Event()
+
         def read(number: int) -> list[dict[str, Any]]:
-            page = self._page("getChargerInfo", number, parameters)
+            page = worker._page("getChargerInfo", number, parameters)
             if page.page_no not in (None, number) or page.total_count != total:
                 raise CollectionError("INCONSISTENT_PAGES", "전국 목록 수집 중 페이지 또는 전체 건수가 달라졌습니다.")
             expected_rows = min(self.page_size, total - (number - 1) * self.page_size)
@@ -521,13 +537,14 @@ class OpenDataClient:
             self.budget.check_pages(expected_pages - 1)
             # map yields in page order. Signal terminal errors in the worker
             # so a slow earlier page cannot keep the rest of the queue active.
-            failed = Event()
-
             def guarded_read(number: int) -> list[dict[str, Any]]:
                 if failed.is_set():
                     return []
                 try:
                     return read(number)
+                except _InventoryAborted:
+                    # pool.map still raises the sibling's terminal error.
+                    return []
                 except Exception:
                     failed.set()
                     raise

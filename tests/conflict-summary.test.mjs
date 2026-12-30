@@ -104,3 +104,38 @@ test('no personal or invalid fields in diagnostics and other errors retain origi
   assert.equal(broken.diagnosticsUnavailable,true);
   assert.equal(broken.ok,false);
 });
+
+test('734: a later observation confirms three previously undated identical codes',()=>{
+  const seen='2026-12-28T15:45:00Z', completed='2026-12-28T15:49:56Z';
+  const ids=['01','02','03'];
+  const data={completed,input:ids.map(id=>change('9',id)),
+    before:ids.map(id=>[station,id,'9',null,seen]),
+    expected:ids.map(id=>[station,id,'9',changed,completed])};
+  assert.equal(compare(data,groups).ok,true);
+  // A wrong timestamp, even on an otherwise identical row, must still fail.
+  data.expected[0][3]='2026-12-28T15:44:11Z';
+  assert.throws(()=>compare(data,groups),error=>{
+    const result=diagnoseFailure(error,data);
+    assert.equal(result.reason,'STATUS_MISMATCH');
+    assert.equal(result.mismatches.timeOnly,1);
+    return true;
+  });
+});
+
+test('historical metadata cannot refresh a charger, undo a status or hide a conflict',async()=>{
+  const {pack,openGroup}=await import('../lib/patch.js');
+  let group=openGroup(pack([[station,charger,'11','9',0,100]]));
+  const apply=(code,at,seen)=>group.apply([[station,charger,code,at,seen]]);
+  const row=()=>group.station(station).chargers[0];
+  apply('9',80,100);
+  apply('2',80,101);
+  assert.equal(row().statusChangedAt,null);
+  apply('9',80,101);
+  group=openGroup(group.encode());
+  assert.equal(row().status,'9');
+  assert.equal(row().statusChangedAt,new Date(80000).toISOString());
+  assert.equal(row().observedAt,new Date(100000).toISOString());
+  apply('2',79,102);
+  assert.equal(row().status,'9');
+  assert.throws(()=>apply('2',80,103),{code:'STATUS_CONFLICT'});
+});

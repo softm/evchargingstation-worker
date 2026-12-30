@@ -51,3 +51,41 @@ class InventoryAbort(TestCase):
                 batch = client.fetch_all('getChargerInfo')
                 self.assertEqual([r['statId'] for r in batch.items[::10]], list('123456'))
                 self.assertEqual(json.loads(ledger.read_text())['calls'], attempts+6)
+
+    def test_terminal_failure_stops_sibling_retries_and_preserves_cause(self):
+        # #742: a later inventory page was still connecting when another
+        # exhausted its attempts. Its timeout must not start another request.
+        from unittest.mock import patch
+        for cause in ('NETWORK_ERROR', 'INCONSISTENT_PAGES'):
+            with self.subTest(cause=cause), TemporaryDirectory() as tmp:
+                ledger = Path(tmp) / 'calls.json'
+                budget = CallBudget(20, 20, ledger=ledger)
+                aborted, started = Event(), Event()
+                calls = []
+
+                def opener(request, timeout):
+                    page = int(parse_qs(urlsplit(request.full_url).query)['pageNo'][0])
+                    calls.append(page)
+                    total = 40
+                    if page == 2:
+                        started.set()
+                        self.assertTrue(aborted.wait(2))
+                        raise TimeoutError()
+                    if page == 3:
+                        self.assertTrue(started.wait(2))
+                        if cause == 'NETWORK_ERROR':
+                            raise ConnectionResetError()
+                        total += 1
+                    return io.BytesIO(json.dumps(dict(resultCode='00', pageNo=page,
+                        totalCount=total, items=dict(item=[dict(statId='A', chgerId='01')]*10))).encode())
+
+                client = OpenDataClient('test', inventory_workers=2, page_size=10,
+                                        sleeper=lambda _: None, budget=budget, opener=opener)
+                with patch('server.client.Event', return_value=aborted), self.assertRaises(CollectionError) as error:
+                    client.fetch_all('getChargerInfo')
+                self.assertEqual(error.exception.code, cause)
+                self.assertEqual(calls.count(2), 1, calls)
+                self.assertNotIn(4, calls)
+                count = 5 if cause == 'NETWORK_ERROR' else 3
+                self.assertEqual((budget.used, budget.retries), (count, count-3))
+                self.assertEqual(json.loads(ledger.read_text())['calls'], count)
