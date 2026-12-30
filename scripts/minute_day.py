@@ -110,6 +110,40 @@ def initial(limit):
                 samples=[], sha=os.environ['GITHUB_SHA'], run=os.environ['GITHUB_RUN_ID'])
 
 
+def inventory_failure(ctx, batch, metrics, source, error):
+    # Resolution is atomic. A batch error does not imply every new charger
+    # has a malformed record. Keep all uncommitted IDs out of public logs.
+    history = ctx.setdefault('inventoryHistory', [])
+    for row in batch.items:
+        if record_key(row) not in ctx['rows']:
+            history.append(dict(slot=len(ctx.get('samples', [])), source=source,
+                                statId=text(row['statId']), chgerId=text(row['chgerId']),
+                                operator=text(row.get('busiId')), status=text(row['stat']),
+                                sourceTime=timestamp(row['statUpdDt']), observedAt=iso(batch.completed_at),
+                                batchError=error, batchIssue=metrics.get('inventoryIssue')))
+
+
+def inventory_followup(ctx, batch, additions, source):
+    # Only a later, independently validated station lookup plus a successful
+    # comparison can establish the identity. Never backfill a failed minute.
+    if not additions or not ctx.get('inventoryHistory'):
+        return
+    incoming = project(batch.items)
+    for event in ctx['inventoryHistory']:
+        key = record_key(event)
+        if 'followup' in event or key not in additions:
+            continue
+        stamp, status, operator = incoming[key]
+        if not operator or event['operator'] != operator or stamp < event['sourceTime']:
+            continue
+        if stamp == event['sourceTime'] and status != event['status']:
+            continue
+        event['followup'] = dict(slot=len(ctx.get('samples', [])), source=source,
+                                 observedAt=iso(batch.completed_at), sourceTime=stamp, status=status,
+                                 inventoryTime=timestamp(additions[key]['statUpdDt']),
+                                 inventoryStatus=additions[key]['stat'])
+
+
 def ingest(ctx, client, batch, folder, deadline, metrics, prior, audit=None, source='primary'):
     rows = ctx['rows']
     try:
@@ -118,14 +152,16 @@ def ingest(ctx, client, batch, folder, deadline, metrics, prior, audit=None, sou
         # Check the known subset, but never certify this minute or move the
         # complete checkpoint when even one identity remains unresolved.
         known = [r for r in batch.items if record_key(r) in rows]
+        metrics['unresolved'] = len(batch.items)-len(known)
+        inventory_failure(ctx, batch, metrics, source, exc.code)
         if known:
             partial = Batch(known, batch.started_at, batch.completed_at, len(known), batch.pages)
             metrics['partial'] = check_batch(folder, rows, partial, prior, audit, source)
-        metrics['unresolved'] = len(batch.items)-len(known)
         raise
     staged = {k: rows[k] for k in map(record_key, batch.items) if k in rows}
     staged.update(additions)
     metrics.update(check_batch(folder, staged, batch, prior, audit, source))
+    inventory_followup(ctx, batch, additions, source)
     rows.update(staged)
 
 
@@ -272,7 +308,10 @@ def main():
             print('digest='+digest, file=out)
     report = summary(ctx['samples'], ctx['anchor'])
     report['auditCounts'] = counts(ctx['correctionHistory'])
-    if ctx['correctionHistory']:
+    inventory = ctx.get('inventoryHistory', [])
+    report['unverifiedInventoryEvents'] = len(inventory)
+    report['withoutInventoryFollowup'] = sum('followup' not in e for e in inventory)
+    if ctx['correctionHistory'] or inventory:
         report['passed'] = False
     report['kstCalls'] = {day: sum(s['calls'] for s in ctx['samples'] if s['kst']==day) for day in DATES}
     report['handoffGaps'] = [round(ctx['samples'][n]['start'] - ctx['samples'][n-1]['start'], 3)
