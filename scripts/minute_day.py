@@ -156,34 +156,37 @@ def collect_slot(ctx, client, folder, deadline, result, audit=None):
                   rows=len(batch.items), pages=batch.pages)
     # An extended audit window never certifies a gap in collection.
     covered = (batch.completed_at-prior).total_seconds() <= 120
-    if not covered:
-        recovery = result['recovery'] = {}
-        try:
-            age = (utcnow()-prior).total_seconds()
-            require(age < 600, 'STATUS_GAP')
-            period = recovery['period'] = window(age)
-            bridge = complete_feed(client, period, deadline, recovery)
-            require((bridge.completed_at-prior).total_seconds() <= period*60, 'STATUS_GAP')
-            recovery.update(rows=len(bridge.items), pages=bridge.pages,
-                            start=bridge.started_at.timestamp(), end=bridge.completed_at.timestamp())
-            # The bridge was observed later. Apply the two batches in arrival
-            # order, using only the complete bridge to certify the interval.
-        except CollectionError as exc:
-            recovery['error'] = exc.code
-            ingest(ctx, client, batch, folder, deadline, result, iso(batch.started_at), audit)
-            # Measure subsequent minutes independently. Preserve the broken
-            # interval and never label the old checkpoint as recovered.
-            ctx.setdefault('breaks', []).append([ctx['coverage'], iso(batch.started_at)])
-            ctx['coverage'] = iso(batch.started_at)
-            raise
+    # Verify the mandatory national input before a moving multi-page bridge
+    # can consume the slot budget. Partial validation never moves coverage.
     ingest(ctx, client, batch, folder, deadline, result,
            ctx['coverage'] if covered else iso(batch.started_at), audit)
     if covered:
         ctx['coverage'] = iso(batch.started_at)
-    else:
+        return
+
+    recovery = result['recovery'] = {}
+    try:
+        age = (utcnow()-prior).total_seconds()
+        require(age < 600, 'STATUS_GAP')
+        period = recovery['period'] = window(age)
+        bridge = complete_feed(client, period, deadline, recovery)
+        recovery.update(rows=len(bridge.items), pages=bridge.pages,
+                        start=bridge.started_at.timestamp(), end=bridge.completed_at.timestamp())
+        require((bridge.completed_at-prior).total_seconds() <= period*60, 'STATUS_GAP')
+    except CollectionError as exc:
+        recovery['error'] = exc.code
+        # Preserve the broken interval even though the primary input succeeded.
+        ctx.setdefault('breaks', []).append([ctx['coverage'], iso(batch.started_at)])
+        ctx['coverage'] = iso(batch.started_at)
+        raise
+    try:
         ingest(ctx, client, bridge, folder, deadline, recovery, ctx['coverage'], audit, 'recovery')
-        result['corrections'] += recovery['corrections']
-        ctx['coverage'] = iso(bridge.started_at)
+    except CollectionError as exc:
+        # Keep the prior checkpoint for an unresolved bridge, as before.
+        recovery['error'] = exc.code
+        raise
+    result['corrections'] += recovery['corrections']
+    ctx['coverage'] = iso(bridge.started_at)
 
 
 def sample(ctx, slot, client, folder, audit=None):

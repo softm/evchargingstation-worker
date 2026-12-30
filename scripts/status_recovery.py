@@ -45,8 +45,12 @@ def resolve(client, rows, batch, deadline, metrics):
             require(flag(row.get('delYn')) is False, 'INACTIVE_OR_UNKNOWN')
             owner = text(row.get('busiId'))
             require(owner and owner == incoming[key][2], 'ID_COLLISION')
-            require(text(row.get('stat')) and timestamp(row.get('statUpdDt')), 'INVALID_STATUS')
-            additions[key] = dict(statUpdDt=text(row['statUpdDt']), stat=text(row['stat']), busiId=owner)
+            status, stamp = text(row.get('stat')), text(row.get('statUpdDt'))
+            if not status or not timestamp(stamp):
+                metrics['inventoryIssue'] = ('missingStatus' if not status else
+                                             'invalidTime' if stamp else 'missingTime')
+                raise CollectionError('INVALID_STATUS', 'Invalid station inventory status')
+            additions[key] = dict(statUpdDt=stamp, stat=status, busiId=owner)
     metrics['resolved'] = len(additions)
     require(len(additions) == len(unknown), 'UNRESOLVED_CHARGER')
     return additions
