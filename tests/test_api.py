@@ -723,6 +723,67 @@ class CollectorTests(unittest.TestCase):
         self.collector.run("status")
         self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "3")
 
+    def test_equal_time_delta_is_private_until_newer_status(self):
+        initial = row(stat="2", statUpdDt="20261019085910")
+        tie = dict(initial, stat="3", nowTsdt="20261019085910")
+        other = row(charger="03", statUpdDt="20261019085900")
+        self.full([initial, other])
+        for updates in ([tie, dict(other, stat="3", statUpdDt="20261019090400")],
+                        [], [tie], [initial], [dict(initial, statUpdDt="20261019085000")]):
+            self.clock.advance(300)
+            self.client.add(updates)
+            self.collector.run("status")
+            first, second = self.region()["stations"][0]["chargers"]
+            self.assertEqual((first["status"], second["status"]), ("0", "3"))
+            self.assertIsNone(first["currentStartedAt"])
+            self.assertNotIn("_statusConflict", first)
+            self.assertEqual(self.manifest()["statusConflicts"], 1)
+            self.assertNotIn("statusRegressions", self.manifest())
+            if len(updates) == 2:
+                private = read_json(self.collector.state_path)["rows"]
+                self.assertEqual(next(r["stat"] for r in private.values() if r["chgerId"] == "02"), "3")
+        self.clock.advance(300)
+        self.client.add([dict(tie, statUpdDt="20261019092800")])
+        self.collector.run("status")
+        self.assertNotIn("statusConflicts", self.manifest())
+        self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "3")
+
+    def test_tie_survives_inventory_and_failed_batch(self):
+        initial = row(stat="3", statUpdDt="20261019085910")
+        tie = dict(initial, stat="2")
+        self.full([initial])
+        self.clock.advance(300)
+        self.client.add([tie])
+        self.collector.run("status")
+        self.clock.advance(300)
+        self.client.add([dict(tie, statUpdDt="20261019090900"), dict(tie, stat="")])
+        with self.assertRaises(CollectionError):
+            self.collector.run("status")
+        for raw in [tie, dict(initial, statUpdDt="20261019085810"), initial]:
+            self.full([raw])
+            self.assertEqual(self.manifest()["statusConflicts"], 1)
+            self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "0")
+        self.full([dict(tie, statUpdDt="20261019090900")])
+        self.assertNotIn("statusConflicts", self.manifest())
+        self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "2")
+
+    def test_conflict_does_not_move_to_replacement_or_deleted_charger(self):
+        before = [row(charger=c, statUpdDt="20261019085910") for c in ("01","02","03")]
+        self.full(before)
+        self.clock.advance(300)
+        self.client.add([dict(r, stat="3") for r in before])
+        self.collector.run("status")
+        self.assertEqual(self.manifest()["statusConflicts"], 3)
+        self.clock.advance(300)
+        self.client.add([dict(before[2], busiId="", statUpdDt="20261019090800")])
+        self.collector.run("status")
+        self.assertEqual(self.manifest()["statusConflicts"], 3)
+        self.full([dict(before[0], delYn="Y"), dict(before[1], busiId="OTHER"),
+                   dict(before[2], statUpdDt="20261019090900")])
+        self.assertNotIn("statusConflicts", self.manifest())
+        self.assertEqual([(r["id"],r["status"]) for r in self.region()["stations"][0]["chargers"]],
+                         [("02","2"), ("03","2")])
+
     def test_full_recovery_cannot_refresh_a_regressed_status(self):
         old = row(stat="2", statUpdDt="20261019085910", nowTsdt="")
         self.full([old])

@@ -5,6 +5,16 @@ import {extendComparison} from '../scripts/gate.mjs';
 
 const groups={column:()=> 'g01',accepts:()=>true};
 
+test('a held status blocks later clean comparisons without hiding the original diagnosis',()=>{
+  const match={ok:true,coverage:'2026-12-30T12:32:10Z'};
+  const blocked=guardCoverage(match,0,1);
+  assert.deepEqual(blocked,{ok:false,reason:'STATUS_CONFLICT',chargers:1});
+  assert.equal(extendComparison({comparison:blocked,coverage:match.coverage}),null);
+  const failure={ok:false,reason:'STATUS_CONFLICT',conflicts:{againstPrevious:{chargers:1}}};
+  assert.equal(guardCoverage(failure,0,1),failure);
+  assert.equal(guardCoverage(match,0,0),match);
+});
+
 test('an unresolved inventory reversal invalidates even a matching delta',()=>{
   const match={ok:true,coverage:'2026-12-30T09:35:22Z'};
   const blocked=guardCoverage(match,9367);

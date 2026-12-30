@@ -140,6 +140,7 @@ def initial(limit):
             if text(r.get('delYn')).upper() != 'Y'}
     return dict(rows=rows, coverage=base['statusCoverageAt'], generation=base['releaseId'],
                 baseRegressions=sum(1 for r in base['rows'].values() if r.get('_statusRegressed')),
+                baseConflicts=sum(1 for r in base['rows'].values() if r.get('_statusConflict')),
                 samples=[], sha=os.environ['GITHUB_SHA'], run=os.environ['GITHUB_RUN_ID'])
 
 
@@ -347,7 +348,8 @@ def main():
     report['unverifiedInventoryEvents'] = len(inventory)
     report['withoutInventoryFollowup'] = sum('followup' not in e for e in inventory)
     report['baseRegressions'] = ctx.get('baseRegressions', 0)
-    if ctx['correctionHistory'] or inventory or report['baseRegressions']:
+    report['baseConflicts'] = ctx.get('baseConflicts', 0)
+    if ctx['correctionHistory'] or inventory or report['baseRegressions'] or report['baseConflicts']:
         report['passed'] = False
     report.update(request_summary(ctx['samples'], ctx['anchor'], handoffs))
     if not report['requestTimingOK']:
