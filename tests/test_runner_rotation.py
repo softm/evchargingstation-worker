@@ -13,11 +13,13 @@ from server.client import CollectionError
 
 
 class Rotation(TestCase):
-    def simulate(self, failures, corrupt=False, exhausted=(), regressed=0, conflicts=0):
+    def simulate(self, failures, corrupt=False, exhausted=(), regressed=0, conflicts=0, missed=()):
         seen = []
         def observe(ctx, slot, *_):
             seen.append(slot)
             error = failures.get(slot)
+            if slot in missed:
+                return dict(slot=slot, calls=0, ok=False, error='SLOT_MISSED', kst=day.DATES[0])
             result = dict(slot=slot, start=ctx['anchor']+slot*60, calls=2 if error else 1,
                           ok=not error, rows=1, compared=1, different=0, kst=day.DATES[0])
             start = result['start']
@@ -52,6 +54,9 @@ class Rotation(TestCase):
                 self.assertEqual(data['summary']['baseConflicts'], conflicts)
                 self.assertEqual(data['summary']['baseRegressions'], regressed)
                 self.assertEqual(data['summary']['invalid'], sorted(failures))
+                for index in missed:
+                    self.assertEqual(data['samples'][index]['calls'], 0)
+                    self.assertNotIn('start', data['samples'][index])
                 return [h['next'] for h in data['handoffs'] if h['cause']=='network']
             finally:
                 os.chdir(old)
@@ -94,6 +99,20 @@ class Rotation(TestCase):
         # Neither the initial runner nor a later working runner is a probe.
         initial = dict.fromkeys(range(3), 'NETWORK_ERROR')
         self.assertEqual(self.simulate(initial, exhausted=initial), [3])
+
+    def test_late_replacement_probes_on_first_attempt_without_replaying_missed_slots(self):
+        errors = {5: 'SLOT_MISSED', 6: 'SLOT_MISSED', 7: 'NETWORK_ERROR'}
+        self.assertEqual(self.simulate(errors, exhausted={7}, missed={5, 6}), [8])
+        self.assertEqual(self.simulate(errors, missed={5, 6}), [])
+        # Slot 6 did issue requests before failing its timing check.
+        self.assertEqual(self.simulate(errors, exhausted={7}, missed={5}), [])
+
+    def test_late_network_handoff_and_initial_runner(self):
+        errors = dict.fromkeys((8, 9, 10, 12), 'NETWORK_ERROR')
+        errors[11] = 'SLOT_MISSED'
+        self.assertEqual(self.simulate(errors, exhausted={12}, missed={11}), [11, 13])
+        initial = {0: 'SLOT_MISSED', 1: 'NETWORK_ERROR'}
+        self.assertEqual(self.simulate(initial, exhausted={1}, missed={0}), [])
 
     def test_later_scheduled_replacement_and_exhaustion(self):
         errors = dict.fromkeys(range(288,297), 'NETWORK_ERROR')

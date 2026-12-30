@@ -326,6 +326,7 @@ def main():
     if stop == LAST:
         stop += 1
     streak = 0
+    probe_pending = part > 0
     require(ctx['sha']==os.environ['GITHUB_SHA'] and ctx['run']==os.environ['GITHUB_RUN_ID']
             and len(handoffs)==part and first < LAST+1
             and (not part or handoffs[-1]['next']==first)
@@ -354,8 +355,11 @@ def main():
             # A scheduled handoff also changes runners. If the new runner
             # cannot connect on either attempt, save the remaining window
             # for recovery. Never retry this slot or clear the failure.
-            failed_probe = (part > 0 and slot == first and streak == 1
-                            and item.get('connectExhausted'))
+            # A late handoff may record missed slots without sending a
+            # request. Keep those failures, then test the first real attempt.
+            failed_probe = probe_pending and streak == 1 and item.get('connectExhausted')
+            if item['calls'] or item.get('error') != 'SLOT_MISSED':
+                probe_pending = False
             if (streak == 3 or failed_probe) and slot+1 < stop:
                 if sum(h['cause']=='network' for h in handoffs) < ROTATIONS:
                     break
