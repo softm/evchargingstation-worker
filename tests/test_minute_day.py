@@ -49,6 +49,48 @@ class Verification(TestCase):
                 with self.assertRaises(CollectionError):
                     run(items, n)
 
+    def test_older_source_cannot_pass_even_when_both_mergers_agree(self):
+        t = datetime(2026, 12, 31, 7, tzinfo=timezone.utc)
+        anchor = t.timestamp() - 288*60
+        samples = [dict(slot=i, ok=True, calls=1, start=anchor+i*60, rows=1,
+                        compared=1, different=0) for i in range(LAST+1)]
+        item = dict(statId='A', chgerId='01', statUpdDt='20261231155958', stat='3', busiId='AA')
+        previous = dict(statUpdDt='20261231155959', stat='2', busiId='AA')
+        rows = {'A\x1f01': previous.copy()}
+        with TemporaryDirectory() as folder:
+            for status in ('2', '3'):
+                batch = Batch([dict(item, stat=status)], t, t+timedelta(seconds=1), 1, 1)
+                result = check_batch(Path(folder), rows, batch, iso(t-timedelta(seconds=60)))
+                self.assertEqual(rows['A\x1f01'], previous)
+                self.assertEqual((result['different'], result['delta'], result['corrections']), (0, 0, 0))
+                for source in ('primary', 'recovery'):
+                    day = samples.copy()
+                    metrics = result if source == 'primary' else {'recovery': result}
+                    day[288] = dict(day[288], **metrics)
+                    report = summary(day, anchor)
+                    self.assertFalse(report['passed'])
+                    self.assertEqual(report['invalid'], [288])
+                    self.assertEqual(report['successful'], LAST+1)
+                    self.assertEqual(report['sourceRegressions'][source], 1)
+                    self.assertEqual(sum(report['sourceRegressions'].values()), 1)
+
+    def test_new_inventory_fetched_after_status_is_not_a_prior_observation(self):
+        from scripts.minute_day import ingest
+        from unittest.mock import Mock
+        import time
+
+        t = datetime(2026, 12, 31, 7, tzinfo=timezone.utc)
+        item = dict(statId='A', chgerId='01', statUpdDt='20261231155958', stat='3', busiId='AA')
+        info = dict(item, statUpdDt='20261231160001', stat='2', delYn='N')
+        client = Mock()
+        client.fetch_all.return_value = Batch([info], t+timedelta(seconds=1), t+timedelta(seconds=2), 1, 1)
+        ctx, metrics = {'rows': {}}, {}
+        with TemporaryDirectory() as folder:
+            ingest(ctx, client, Batch([item], t, t+timedelta(seconds=1), 1, 1), Path(folder),
+                   time.time()+60, metrics, iso(t-timedelta(seconds=60)))
+        self.assertEqual(metrics['sourceRegressions'], 0)
+        self.assertEqual(ctx['rows']['A\x1f01']['statUpdDt'], info['statUpdDt'])
+
     def test_replacement_feed_does_not_erase_discarded_input(self):
         from unittest.mock import Mock
         from scripts.minute_day import request_summary
