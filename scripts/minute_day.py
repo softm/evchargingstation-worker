@@ -56,6 +56,16 @@ def check_batch(folder, rows, batch, coverage, audit=None, source='primary', *, 
     # monotonic input. Inventory looked up after this feed is not a prior read.
     regressions = sum(value[0] < before[key][0] for key, value in incoming.items()
                       if key not in additions)
+    # The group reader keeps the prior code when an undated observation
+    # postdates a different incoming code. Both raw mergers can still agree.
+    # Keep their actual result, but never certify that ambiguous transition.
+    undated = 0
+    for key, (stamp, status, _) in incoming.items():
+        if before[key][0] or status == before[key][1] or key in additions:
+            continue
+        observed = parse_iso(old[key].get('_observedAt'))
+        if observed is None or stamp < iso(observed):
+            undated += 1
     fixes = {}
     changes = delta(state, incoming, fixes)
     patch = save(folder, 'patch.gz', [changes, fixes])
@@ -72,7 +82,7 @@ def check_batch(folder, rows, batch, coverage, audit=None, source='primary', *, 
         rows[key] = dict(statUpdDt=parse_iso(stamp).astimezone(KST).strftime('%Y%m%d%H%M%S'),
                          stat=status, busiId=owner)
     return dict(compared=len(incoming), different=0, corrections=len(fixes), delta=len(changes),
-                sourceRegressions=regressions)
+                sourceRegressions=regressions, undatedConflicts=undated)
 
 
 def summary(samples, anchor, breaks=()):
@@ -84,16 +94,19 @@ def summary(samples, anchor, breaks=()):
     # traces can be clean even when the first feed failed integrity checks.
     discarded = {source: Counter() for source in ('primary', 'recovery')}
     regressions = dict.fromkeys(discarded, 0)
-    regressed_slots = set()
+    undated = dict.fromkeys(discarded, 0)
+    unsafe_slots = set()
     for i, s in enumerate(samples):
         for source, metrics in (('primary', s), ('recovery', s.get('recovery', {}))):
             discarded[source].update(metrics.get('discarded', []))
-            count = metrics.get('partial', metrics).get('sourceRegressions', 0)
-            if count:
-                regressions[source] += count
-                regressed_slots.add(i)
+            checked = metrics.get('partial', metrics)
+            for field, totals in (('sourceRegressions', regressions), ('undatedConflicts', undated)):
+                count = checked.get(field, 0)
+                if count:
+                    totals[source] += count
+                    unsafe_slots.add(i)
     bad = [i for i, s in enumerate(samples) if s.get('slot') != i or not s.get('ok')
-           or i in regressed_slots
+           or i in unsafe_slots
            or s.get('discarded') or s.get('recovery', {}).get('discarded')
            or s.get('different') != 0 or s.get('compared') != s.get('rows')
            or s.get('start') is None or abs(s['start']-anchor-i*60) >= 2]
@@ -105,7 +118,8 @@ def summary(samples, anchor, breaks=()):
                 maxSuccessGap=max(success_gaps, default=None),
                 brokenIntervals=broken, corrections=ties, calls=sum(s['calls'] for s in samples),
                 compared=sum(s.get('compared', 0) for s in samples),
-                discardedInputs=discarded, sourceRegressions=regressions, coverageBreaks=len(breaks),
+                discardedInputs=discarded, sourceRegressions=regressions,
+                undatedConflicts=undated, coverageBreaks=len(breaks),
                 passed=len(samples)==LAST+1 and len(gaps)==LAST and not (bad or broken or ties or breaks),
                 published=False)
 
@@ -147,6 +161,14 @@ def check_start(coverage, anchor):
     require(prior is not None and 0 <= anchor-prior.timestamp() <= 240, 'STALE_BASE')
 
 
+def checkpoint_row(row):
+    stamp = text(row.get('statUpdDt'))
+    result = dict(statUpdDt=stamp, stat=text(row.get('stat')) or '0', busiId=text(row.get('busiId')))
+    if not stamp:
+        result['_observedAt'] = row.get('_observedAt')
+    return result
+
+
 def initial(limit):
     cache = Path('.cache/evchargingstation')
     ledger = json.loads((cache/'budget.json').read_bytes())
@@ -156,8 +178,7 @@ def initial(limit):
             'NO_HEADROOM')
     base = json.loads((cache/'state.json').read_bytes())
     require(base['schemaVersion']==1 and base['rows'] and not base.get('needsFullRefresh'), 'BASE_REQUIRED')
-    rows = {k: dict(statUpdDt=text(r.get('statUpdDt')), stat=text(r.get('stat')) or '0',
-                    busiId=text(r.get('busiId'))) for k,r in base['rows'].items()
+    rows = {k: checkpoint_row(r) for k,r in base['rows'].items()
             if text(r.get('delYn')).upper() != 'Y'}
     return dict(rows=rows, coverage=base['statusCoverageAt'], generation=base['releaseId'],
                 baseRegressions=sum(1 for r in base['rows'].values() if r.get('_statusRegressed')),
