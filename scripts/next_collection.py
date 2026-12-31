@@ -32,13 +32,21 @@ def retry_outputs(result, prior_failure):
         pass  # Retain the original network backoff without a trusted clock.
     return outputs
 
-def retry_due(current, failed_at, prior_failure, retry_coverage=None):
+def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_seconds=None):
     try:
         stamp = dt.datetime.fromisoformat(failed_at)
         if stamp.tzinfo is not None and 0 <= current - stamp.timestamp() <= PERIOD:
             failed = stamp.timestamp()
             if not prior_failure:
                 return int(failed) + 60
+            # A delta can escalate to a multi-minute national rebuild. Count
+            # that work toward the five-minute interval only on this handoff.
+            # Dispatch no sooner than a minute after setup, with no extra POST.
+            if (not retry_coverage and isinstance(recovery_seconds, str)
+                    and 1 <= len(recovery_seconds) <= 4 and recovery_seconds.isascii()
+                    and recovery_seconds.isdecimal() and not recovery_seconds.startswith('0')):
+                wait = max(60, PERIOD - int(recovery_seconds))
+                return current + min(PERIOD, wait + LEAD)
             # Rejoin the second five-minute slot with a minute to finish the
             # delta. Even the dispatch (target minus LEAD) is past minute 8,
             # so another failure cannot reuse this window for the same snapshot.
@@ -56,9 +64,10 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None):
     return current + (PERIOD if prior_failure else 60)
 
 def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False,
-              prior_failure=False, failed_at=None, retry_coverage=None, minute_five=False):
+              prior_failure=False, failed_at=None, retry_coverage=None, minute_five=False,
+              recovery_seconds=None):
     if retry:
-        due=retry_due(int(now()), failed_at, prior_failure, retry_coverage)
+        due=retry_due(int(now()), failed_at, prior_failure, retry_coverage, recovery_seconds)
     else:
         stamp=dt.datetime.fromisoformat(coverage.replace('Z','+00:00'))
         if stamp.tzinfo is None or stamp.timestamp()>now()+5:
@@ -93,4 +102,5 @@ if __name__=='__main__':
         retry=os.environ.get('NETWORK_RETRY')=='true',
         prior_failure=os.environ.get('PRIOR_FAILURE')=='true',
         failed_at=os.environ.get('FAILED_AT'),
-        retry_coverage=os.environ.get('RETRY_COVERAGE')))
+        retry_coverage=os.environ.get('RETRY_COVERAGE'),
+        recovery_seconds=os.environ.get('RECOVERY_SECONDS')))

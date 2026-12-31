@@ -46,6 +46,7 @@ jobs:
       inventory_retry: ${{ steps.transient.outputs.inventory_retry }}
       failed_at: ${{ steps.transient.outputs.failed_at }}
       retry_coverage: ${{ steps.collect.outputs.retry_coverage }}
+      recovery_seconds: ${{ steps.collect.outputs.recovery_seconds }}
       primary_calls: ${{ steps.primary.outputs.calls }}
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || (vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != ''))
     runs-on: ubuntu-latest
@@ -448,6 +449,7 @@ jobs:
           NETWORK_RETRY: ${{ needs.build.outputs.retry }}
           FAILED_AT: ${{ needs.build.outputs.failed_at }}
           RETRY_COVERAGE: ${{ needs.build.outputs.retry_coverage }}
+          RECOVERY_SECONDS: ${{ needs.build.outputs.recovery_seconds }}
           # Back off a full period for inventory drift, then mark the receiver as a retry.
           PRIOR_FAILURE: ${{ inputs.network_retry || needs.build.outputs.inventory_retry == 'true' }}
           COVERAGE: ${{ needs.build.outputs.coverage }}
