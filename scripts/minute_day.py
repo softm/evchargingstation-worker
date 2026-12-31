@@ -251,6 +251,8 @@ def ingest(ctx, client, batch, folder, deadline, metrics, prior, audit=None, sou
     staged = {k: rows[k] for k in map(record_key, batch.items) if k in rows}
     staged.update(additions)
     metrics.update(check_batch(folder, staged, batch, prior, audit, source, additions=additions))
+    if metrics.get('reason') == 'MOVING_TOTAL':
+        require(time.time() < deadline, 'SLOT_OVERRUN')
     inventory_followup(ctx, batch, additions, source)
     rows.update(staged)
 
@@ -271,13 +273,45 @@ def observation_period(audit, now):
     return period
 
 
+def recover_moving_audit(ctx, client, folder, deadline, result, audit, prior):
+    # Both extended reads failed. Rescue only the required national interval
+    # inside this same slot and budget. Never substitute it for a clean audit.
+    result['discarded'].append('MOVING_TOTAL')
+    now = utcnow()
+    if time.time()+12 >= deadline or not 0 <= (now-prior).total_seconds() < 120:
+        return
+    try:
+        client.budget.check_pages(1)
+    except CollectionError as exc:
+        result['recoveryBlocked'] = exc.code
+        return
+    recovery = result['recovery'] = dict(period=2, reason='MOVING_TOTAL')
+    try:
+        batch = complete_feed(client, 2, deadline, recovery)
+        recovery.update(rows=len(batch.items), pages=batch.pages,
+                        start=batch.started_at.timestamp(), end=batch.completed_at.timestamp())
+        require(prior < batch.started_at <= batch.completed_at, 'CLOCK_REVERSED')
+        require((batch.completed_at-prior).total_seconds() <= 120, 'STATUS_GAP')
+        require(time.time() < deadline, 'SLOT_OVERRUN')
+        ingest(ctx, client, batch, folder, deadline, recovery, ctx['coverage'], audit, 'recovery')
+        result['corrections'] = recovery['corrections']
+        ctx['coverage'] = iso(batch.started_at)
+    except CollectionError as exc:
+        recovery['error'] = exc.code
+
+
 def collect_slot(ctx, client, folder, deadline, result, audit=None):
     prior = parse_iso(ctx['coverage'])
     now = utcnow()
     require(prior and now >= prior, 'CLOCK_REVERSED')
     period = observation_period(audit, now)
     result.update(start=time.time(), period=period)
-    batch = complete_feed(client, period, deadline, result)
+    try:
+        batch = complete_feed(client, period, deadline, result)
+    except CollectionError as exc:
+        if period > 2 and exc.code == 'MOVING_TOTAL' and result.get('discarded') == ['MOVING_TOTAL']:
+            recover_moving_audit(ctx, client, folder, deadline, result, audit, prior)
+        raise
     result.update(batchStart=batch.started_at.timestamp(), end=batch.completed_at.timestamp(),
                   rows=len(batch.items), pages=batch.pages)
     # An extended audit window never certifies a gap in collection.
