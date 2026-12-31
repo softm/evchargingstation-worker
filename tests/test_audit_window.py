@@ -77,3 +77,53 @@ class AuditWindow(TestCase):
             self.observe(1, present=False)
         self.assertEqual(self.periods, [2, 2])
         self.assertEqual(len(self.ctx['breaks']), 1)
+
+    def drift(self, *, used=4, age=60, remaining=45, replacement=None, error='MOVING_TOTAL'):
+        from server.client import CallBudget
+        self.observe(0)
+        self.observe(1)
+        self.observe(2)
+        now = self.origin + timedelta(minutes=3)
+        self.prior = self.ctx['coverage'] = iso(now - timedelta(seconds=age))
+        self.client = Mock()
+        self.client.budget = CallBudget(6, 6)
+        for _ in range(used):
+            self.client.budget.consume()
+        self.client.fetch_all.side_effect = [
+            CollectionError(error, error), CollectionError(error, error),
+            replacement or Batch([dict(self.other, statUpdDt='20261230000110')],
+                                 now, now+timedelta(seconds=2), 1, 1)]
+        audit = Observation(self.history, 290)
+        self.result = dict(ok=False, slot=290, calls=used, start=0)
+        with patch('scripts.minute_day.utcnow', return_value=now):
+            with self.assertRaises(CollectionError) as caught:
+                collect_slot(self.ctx, self.client, self.folder, time.time()+remaining, self.result, audit)
+        self.result['error'] = caught.exception.code
+        audit.finish(self.result)
+        return [call.kwargs['period'] for call in self.client.fetch_all.call_args_list]
+
+    def test_moving_audit_recovers_national_coverage_but_never_certifies_the_slot(self):
+        self.assertEqual(self.drift(), [6,6,2])
+        self.assertEqual(self.result['discarded'], ['MOVING_TOTAL','MOVING_TOTAL'])
+        self.assertEqual(self.result['error'], 'MOVING_TOTAL')
+        self.assertEqual(self.result['recovery']['compared'], 1)
+        self.assertEqual(self.result['recovery']['different'], 0)
+        self.assertEqual(self.ctx['coverage'], iso(self.origin+timedelta(minutes=3)))
+        event, = self.history
+        self.assertEqual([c['result'] for c in event['checks']], ['confirmed','confirmed','failed'])
+        self.assertEqual(event['verdict'], 'insufficient')
+
+    def test_no_extra_read_without_time_quota_or_overlap(self):
+        for options in [dict(used=6), dict(remaining=11), dict(age=121), dict(error='PAGE_MISMATCH')]:
+            with self.subTest(options=options):
+                case = AuditWindow()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                self.assertEqual(case.drift(**options), [6,6])
+                self.assertEqual(case.ctx['coverage'], case.prior)
+
+    def test_late_recovery_preserves_both_errors_and_checkpoint(self):
+        self.assertEqual(self.drift(age=119), [6,6,2])
+        self.assertEqual(self.result['error'], 'MOVING_TOTAL')
+        self.assertEqual(self.result['recovery']['error'], 'STATUS_GAP')
+        self.assertEqual(self.ctx['coverage'], self.prior)
