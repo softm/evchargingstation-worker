@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from scripts.correction_history import Observation, counts
+from scripts.correction_history import Observation, base_conflicts, base_counts, counts
 from server.client import atomic_json
 from scripts.cadence import compare_reference, delta, project, read, require, save, window
 from server.client import Batch, CallBudget, CollectionError, KST, iso, utcnow
@@ -185,9 +185,10 @@ def initial(limit):
     require(base['schemaVersion']==1 and base['rows'] and not base.get('needsFullRefresh'), 'BASE_REQUIRED')
     rows = {k: checkpoint_row(r) for k,r in base['rows'].items()
             if text(r.get('delYn')).upper() != 'Y'}
+    disputed = base_conflicts(base['rows'])
     return dict(rows=rows, coverage=base['statusCoverageAt'], generation=base['releaseId'],
                 baseRegressions=sum(1 for r in base['rows'].values() if r.get('_statusRegressed')),
-                baseConflicts=sum(1 for r in base['rows'].values() if r.get('_statusConflict')),
+                baseConflicts=len(disputed), baseConflictHistory=disputed,
                 samples=[], sha=os.environ['GITHUB_SHA'], run=os.environ['GITHUB_RUN_ID'])
 
 
@@ -367,7 +368,7 @@ def main():
                                     page_size=9999, status_page_size=9999, timeout=12,
                                     retries=1, network_retry_timeout=10)
             history = ctx.setdefault('correctionHistory', [])
-            audit = Observation(history, slot)
+            audit = Observation(history, slot, ctx.get('baseConflictHistory'))
             item = sample(ctx, slot, client, Path(tmp), audit)
             audit.finish(item)
             if audit.created or audit.pending:
@@ -408,6 +409,7 @@ def main():
     report['withoutInventoryFollowup'] = sum('followup' not in e for e in inventory)
     report['baseRegressions'] = ctx.get('baseRegressions', 0)
     report['baseConflicts'] = ctx.get('baseConflicts', 0)
+    report['baseConflictEvidence'] = base_counts(ctx.get('baseConflictHistory', {}))
     if ctx['correctionHistory'] or inventory or report['baseRegressions'] or report['baseConflicts']:
         report['passed'] = False
     report.update(request_summary(ctx['samples'], ctx['anchor'], handoffs))

@@ -2,7 +2,7 @@
 from collections import Counter
 
 from server.client import iso
-from server.collector import parse_iso, record_key, text
+from server.collector import parse_iso, record_key, text, timestamp
 
 
 def observed_in_batch(row):
@@ -27,9 +27,48 @@ def verdict(event):
     return 'consistent_candidate'
 
 
+def base_conflicts(rows):
+    """Freeze disputed identities separately from mutable comparison rows."""
+    result = {}
+    for key, row in rows.items():
+        hold = row.get('_statusConflict')
+        if not hold:
+            continue
+        station, charger = key.split('\x1f')
+        result[key] = dict(statId=station, chgerId=charger, operator=hold['owner'],
+                           sourceTime=hold['stamp'], status=text(row.get('stat')),
+                           inventoryTime=timestamp(row.get('statUpdDt')),
+                           inventoryOperator=text(row.get('busiId')), evidence={})
+    return result
+
+
+def base_result(event, reading, sample):
+    if not sample['ok']:
+        return 'failed'
+    if not event['operator'] or reading['operator'] != event['operator']:
+        return 'unverified_operator'
+    if not observed_in_batch(reading):
+        return 'unverified_page'
+    if reading['sourceTime'] < event['sourceTime']:
+        return 'older'
+    if reading['sourceTime'] > event['sourceTime']:
+        return 'later' if reading['source'] == 'primary' else 'bridge'
+    if (event['inventoryTime'] != event['sourceTime'] or not event['status']
+            or event['inventoryOperator'] != event['operator']):
+        return 'unknown_prior'
+    return 'repeat' if reading['status'] == event['status'] else 'reversal'
+
+
+def base_counts(baseline):
+    evidence = [event['evidence'] for event in baseline.values()]
+    return dict(unseen=sum(not e for e in evidence), laterPrimary=sum('later' in e for e in evidence),
+                reversal=sum('reversal' in e for e in evidence))
+
+
 class Observation:
     """One slot, including any bridge. Never serialize full batches."""
-    def __init__(self, history, slot):
+    def __init__(self, history, slot, baseline=None):
+        self.baseline = baseline or {}
         self.history = history
         self.slot = slot
         self.pending = [e for e in history if 1 <= slot-e['slot'] <= 3]
@@ -40,6 +79,7 @@ class Observation:
         at = iso(batch.completed_at)
         keys = {e['statId']+'\x1f'+e['chgerId'] for e in self.pending}
         keys.update(fixes)
+        keys.update(self.baseline.keys() & incoming.keys())
         page_times, raw = {}, {}
         if keys:
             for row in batch.items:
@@ -62,18 +102,26 @@ class Observation:
         # Even an unchanged primary can contradict a later recovery.
         self.evidence.append((source, iso(batch.started_at), at, incoming, page_times))
 
-    def finish(self, sample):
-        for e in self.pending + self.created:
-            key = e['statId']+'\x1f'+e['chgerId']
-            observations = []
-            for source, start, at, data, page_times in self.evidence:
-                if key not in data:
-                    continue
+    def readings(self, key):
+        for source, start, at, data, page_times in self.evidence:
+            if key in data:
                 stamp, status, owner = data[key]
-                observations.append(dict(source=source, requestedAt=start, observedAt=at,
-                                         pageObservedAt=page_times.get(key),
-                                         sourceTime=stamp,
-                                         status=status, operator=owner))
+                yield dict(source=source, requestedAt=start, observedAt=at,
+                           pageObservedAt=page_times.get(key), sourceTime=stamp,
+                           status=status, operator=owner)
+
+    def finish(self, sample):
+        # Never turn baseline holds into new corrections or extend their poll window.
+        # Bound storage per outcome across the entire run, including runner handoffs.
+        for key, event in self.baseline.items():
+            for reading in self.readings(key):
+                result = base_result(event, reading, sample)
+                reading['slot'] = self.slot
+                group = event['evidence'].setdefault(result, dict(first=reading, count=0))
+                group['count'] += 1
+                group['last'] = reading
+        for e in self.pending + self.created:
+            observations = list(self.readings(record_key(e)))
             if e['slot'] == self.slot:
                 # Two differing values inside one slot are never two confirmations.
                 if any(r['sourceTime']==e['sourceTime'] and r['status']!=e['after']
