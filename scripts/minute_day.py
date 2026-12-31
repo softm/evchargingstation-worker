@@ -448,8 +448,8 @@ def short_pass(report):
 
 
 def main():
-    probe = os.environ['GITHUB_JOB'] == 'p0'
-    part = int(os.environ['GITHUB_JOB'][1:])
+    probe = os.environ['GITHUB_JOB'] in ('p0', 'p1', 'p2')
+    part = 0 if probe else int(os.environ['GITHUB_JOB'][1:])
     require(0 <= part < SEGMENTS and os.environ['GITHUB_RUN_ATTEMPT']=='1', 'BAD_PART')
     ROOT.mkdir(exist_ok=True)
     if part == 0:

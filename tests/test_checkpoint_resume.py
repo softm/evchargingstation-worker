@@ -35,13 +35,13 @@ class CheckpointResumeTest(unittest.TestCase):
         self.assertNotIn('workflow_run:', self.workflow)
         self.assertNotIn('workflow_dispatch:', self.workflow)
         self.assertIn('branches: [main]', self.workflow)
-        self.assertIn('needs: p0', self.workflow)
-        self.assertIn('if: *eligible', self.workflow)
+        self.assertIn('needs: [p0, p1, p2]', self.workflow)
+        self.assertIn("contains(needs.*.result, 'success')", self.workflow)
         for condition in ("github.event.before == ", "github.run_attempt == '1'",
-                          "github.event.before == '721dae13b207b28affcfc3ba418b51555451f118'",
-                          "startsWith(github.event.head_commit.message, '[ev-probe-01]')",
+                          "github.event.before == '23bbafd2dae403dc462a95ad3798498a7458576d'",
+                          "startsWith(github.event.head_commit.message, '[ev-probe-02]')",
                           "vars.PAUSE_EV_COLLECTION != 'true'", "vars.EV_STATUS_OWNER == 'actions'"):
-            self.assertEqual(self.workflow.count(condition), 12)
+            self.assertEqual(self.workflow.count(condition), 15)
         self.assertLess(self.workflow.index('gh api'), self.workflow.index('DATA_GO_KR_SERVICE_KEY'))
         for date, reserve, production in [('2026-12-31', 17292, 12708), ('2027-01-01', 8646, 21354)]:
             self.assertEqual(allowance(date), reserve)
