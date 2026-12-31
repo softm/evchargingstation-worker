@@ -439,7 +439,16 @@ def log_sample(item):
             print('EV shadow detail', json.dumps(detail, separators=(',', ':')), flush=True)
 
 
+def short_pass(report):
+    return (report['attempted'] == report['successful'] == 5
+            and not any(report[k] for k in (
+                'invalid', 'coverageBreaks', 'brokenIntervals', 'corrections',
+                'baseConflicts', 'baseRegressions', 'unverifiedInventoryEvents',
+                'requestErrors')) and report['requestTimingOK'])
+
+
 def main():
+    probe = os.environ['GITHUB_JOB'] == 'p0'
     part = int(os.environ['GITHUB_JOB'][1:])
     require(0 <= part < SEGMENTS and os.environ['GITHUB_RUN_ATTEMPT']=='1', 'BAD_PART')
     ROOT.mkdir(exist_ok=True)
@@ -496,7 +505,7 @@ def main():
                     break
                 print('EV shadow rotation budget exhausted', slot, flush=True)
     cursor = len(ctx['samples'])
-    if cursor <= LAST:
+    if cursor <= LAST and not probe:
         require(part+1 < SEGMENTS, 'NO_SEGMENTS')
         handoffs.append(dict(next=cursor, cause='network' if cursor < stop else 'scheduled'))
         print('EV shadow handoff', json.dumps(handoffs[-1]), flush=True)
@@ -519,11 +528,13 @@ def main():
     report['handoffGaps'] = [round(ctx['samples'][n]['start'] - ctx['samples'][n-1]['start'], 3)
                               if all('start' in s for s in ctx['samples'][n-1:n+1]) else None
                               for n in (h['next'] for h in handoffs) if n < cursor]
+    if probe:
+        report.update(stage='probe', expected=5, shortPassed=short_pass(report))
     print('EV shadow summary', json.dumps(report), flush=True)
-    if cursor == LAST+1:
+    if cursor == LAST+1 or probe:
         del ctx['rows']
         Path('minute-day.json').write_text(json.dumps(dict(**ctx, summary=report)))
-        return 0 if report['passed'] else 1
+        return 0 if report.get('shortPassed', report['passed']) else 1
     return 0
 
 

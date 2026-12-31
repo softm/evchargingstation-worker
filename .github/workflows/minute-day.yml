@@ -10,28 +10,28 @@ concurrency:
   group: ev-one-day-shadow-audit-v4
   cancel-in-progress: false
 jobs:
-  s0:
-    if: >-
+  p0:
+    if: &eligible >-
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
-    timeout-minutes: 315
+    timeout-minutes: 16
     outputs: &outputs
       digest: ${{ steps.observe.outputs.digest }}
     steps: &observe
       - name: Verify the completed predecessor before any provider access
-        if: github.job == 's0'
+        if: (github.job == 'p0' || github.job == 's0')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52694457224" |
-            jq -e '.id == 52694457224 and .run_number == 5 and .run_attempt == 1 and
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52919282321" |
+            jq -e '.id == 52919282321 and .run_number == 6 and .run_attempt == 1 and
               .path == ".github/workflows/minute-day.yml" and .head_branch == "main" and
-              .head_sha == "10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2" and
-              .status == "completed" and .conclusion == "failure"'
+              .head_sha == "1ec4e048213f8701a15d88843f36762924adb914" and
+              .status == "completed" and .conclusion == "cancelled"'
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -39,13 +39,13 @@ jobs:
             scripts
             server
       - uses: actions/cache/restore@v6.1.0
-        if: github.job != 's0'
+        if: github.job != 'p0' && github.job != 's0'
         with:
           fail-on-cache-miss: true
           path: .minute-shadow
           key: ev-shadow-${{ github.run_id }}-${{ env.PREVIOUS }}
       - uses: actions/cache/restore@v6.1.0
-        if: github.job == 's0'
+        if: (github.job == 'p0' || github.job == 's0')
         with:
           fail-on-cache-miss: true
           path: |
@@ -54,7 +54,7 @@ jobs:
           key: ev-readonly-${{ github.run_id }}
           restore-keys: ev-data-v2-
       - id: age0
-        if: github.job == 's0'
+        if: (github.job == 'p0' || github.job == 's0')
         run: &freshness |
           python3 - <<'PY'
           import json, os, time
@@ -79,7 +79,7 @@ jobs:
           key: ev-refresh-0-${{ github.run_id }}
           restore-keys: ev-data-v2-
       - id: age1
-        if: github.job == 's0'
+        if: (github.job == 'p0' || github.job == 's0')
         run: *freshness
       - uses: actions/cache/restore@v6.1.0
         if: steps.age1.outputs.refresh == 'true'
@@ -90,6 +90,11 @@ jobs:
             public/data
           key: ev-refresh-1-${{ github.run_id }}
           restore-keys: ev-data-v2-
+      - name: Refuse superseded main before starting either stage
+        if: github.job == 'p0' || github.job == 's0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
       - id: observe
         env:
           EV_COMPARE_INPUT: 'true'
@@ -111,17 +116,24 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('minute-day.json') != ''
         with:
-          name: minute-day
+          name: minute-day-${{ github.job }}
           path: minute-day.json
           retention-days: 7
           if-no-files-found: error
+  s0:
+    needs: p0
+    if: *eligible
+    runs-on: ubuntu-latest
+    timeout-minutes: 315
+    outputs: *outputs
+    steps: *observe
   s1:
     needs: s0
     if: >-
       needs.s0.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -135,8 +147,8 @@ jobs:
     if: >-
       needs.s1.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -150,8 +162,8 @@ jobs:
     if: >-
       needs.s2.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -165,8 +177,8 @@ jobs:
     if: >-
       needs.s3.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -180,8 +192,8 @@ jobs:
     if: >-
       needs.s4.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -195,8 +207,8 @@ jobs:
     if: >-
       needs.s5.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -210,8 +222,8 @@ jobs:
     if: >-
       needs.s6.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -225,8 +237,8 @@ jobs:
     if: >-
       needs.s7.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -240,8 +252,8 @@ jobs:
     if: >-
       needs.s8.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -255,8 +267,8 @@ jobs:
     if: >-
       needs.s9.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -270,8 +282,8 @@ jobs:
     if: >-
       needs.s10.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
-      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
+      github.event.before == '721dae13b207b28affcfc3ba418b51555451f118' &&
+      startsWith(github.event.head_commit.message, '[ev-probe-01]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
