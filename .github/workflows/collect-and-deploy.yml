@@ -381,6 +381,12 @@ jobs:
           name: ev-data-${{ github.run_attempt }}
           path: .cache/pages-artifact
       - run: mkdir -p .pages && tar -xf .cache/pages-artifact/artifact.tar -C .pages
+      - uses: actions/cache/restore@v4
+        if: needs.build.outputs.receipt == 'success'
+        with:
+          key: ev-receipts-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ev-receipts-v1-
+          path: .cache/ev-receipts.json
       - name: Verify published Pages bytes
         id: verify
         env:
@@ -392,18 +398,13 @@ jobs:
         with:
           name: ev-receipt-${{ github.run_attempt }}
           path: .cache
-      - uses: actions/cache/restore@v4
-        if: needs.build.outputs.receipt == 'success'
-        with:
-          key: ev-receipts-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ev-receipts-v1-
-          path: .cache/ev-receipts.json
       - name: Confirm the ledger only after verifying published files
         if: needs.build.outputs.receipt == 'success'
         run: |
           node --input-type=module <<'NODE'
           import {readFileSync,existsSync,writeFileSync} from 'node:fs';
           import assert from 'node:assert/strict';
+          import {registryDigests} from './scripts/verify-pages.mjs';
           import {extendComparison,retainReceipts} from './scripts/gate.mjs';
           const read=file=>JSON.parse(readFileSync(file,'utf8'));
           const file='.cache/ev-receipts.json';
@@ -413,6 +414,7 @@ jobs:
           assert.equal(row.event,process.env.GITHUB_EVENT_NAME);
           assert.equal(row.coverage,read('.pages/data/manifest.json').statusCoverageAt);
           assert(row.originCalls>0);
+          row.registrySha256=await registryDigests();
           row.published=true;
           row.comparisonSince=extendComparison(row,rows.at(-1));
           console.log(JSON.stringify(row));
@@ -428,7 +430,7 @@ jobs:
 
   next-collection:
     needs: [build, deploy]
-    # A stale public manifest still fails verification and blocks the receipt.
+    # A stale manifest or confirmed previous registry still fails verification and blocks the receipt.
     # An upload failure after saving and validating an auto collection may
     # keep the normal five-minute slot. It never confirms a publication.
     if: >-

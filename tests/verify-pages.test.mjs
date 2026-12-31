@@ -132,3 +132,53 @@ test('run 791 leaves successor setup time without certifying a stale publication
       ['lag','expired','no-successor'].includes(mode) ? 'stale_pages=true\n' : '');
   }
 });
+
+import {createHash} from 'node:crypto';
+test('1131: only an exact previously published registry can preserve the next slot', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ev-1131-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const output = join(dir, 'out');
+  const expected = {...JSON.parse(current), generatedAt:'2026-12-31T21:40:11Z',
+    statusCoverageAt:'2026-12-31T21:39:36Z'};
+  const coverage = '2026-12-31T21:34:27Z';
+  const start = Date.parse('2026-12-31T21:42:10Z');
+  const stop = Date.parse('2026-12-31T21:43:56Z');
+  for (const shard of ['00', 'ff']) {
+    const key = 'status-v1/'+shard+'.json';
+    const prior = JSON.stringify({schemaVersion:1,stations:{JA110119:['11','JA',coverage,[['01','2',null]]]}});
+    const hash = createHash('sha256').update(prior).digest('hex');
+    for (const mode of ['lag','no-hash','wrong-path','corrupt','rollback','unpublished','same','newer','converged','no-cutoff','cors']) {
+      await writeFile(output, '');
+      const f = fixture((path, elapsed, calls) => {
+        if (path === 'manifest.json') return mode === 'rollback' && calls.length > 1 ? old : JSON.stringify(expected);
+        if (path !== key || (mode === 'converged' && elapsed >= 45000)) return;
+        if (mode === 'cors') return new Response(prior);
+        return mode === 'corrupt' ? prior+' ' : prior;
+      });
+      const read = f.options.read;
+      f.options.read = path => path === 'manifest.json' ? Buffer.from(JSON.stringify(expected)) : read(path);
+      f.options.now = () => start + f.elapsed();
+      if (mode !== 'no-cutoff') f.options.staleUntil = stop;
+      f.options.previous = {outcome:'success', published:mode !== 'unpublished',
+        coverage:mode === 'same' ? expected.statusCoverageAt : mode === 'newer' ? '2026-12-31T21:45:00Z' : coverage,
+        registrySha256:mode === 'no-hash' ? undefined : {[mode === 'wrong-path' ? 'other' : key]:hash}};
+      const result = verifyPublication(f.options, output);
+      if (mode === 'converged') assert.equal(await result, expected.generatedAt);
+      else await assert.rejects(result, /Different data|HTTP or CORS/);
+      assert.equal(await readFile(output,'utf8'), mode === 'lag' ? 'stale_pages=true\n' : '', mode);
+      if (mode === 'lag') {
+        assert.ok(f.elapsed() >= 90000 && start + f.elapsed() < stop);
+        assert.equal(f.calls.at(-1), 'manifest.json');
+      }
+    }
+  }
+});
+
+test('confirmed receipt digests bind each verified path to its own bytes', async () => {
+  const {registryDigests} = await import('../scripts/verify-pages.mjs');
+  const hashes = await registryDigests(async path => Buffer.from(path));
+  assert.deepEqual(Object.keys(hashes), ['status-v1/00.json', 'status-v1/ff.json']);
+  for (const [path, hash] of Object.entries(hashes)) {
+    assert.equal(hash, createHash('sha256').update(path).digest('hex'));
+  }
+});
