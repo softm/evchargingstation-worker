@@ -155,10 +155,31 @@ def guard_inventory_times(rows, previous):
         # apparent reversals, not every unchanged row in a national scan.
         stamp = text(current.get("statUpdDt"))
         older_than = text(prior.get("statUpdDt"))
-        if not stamp or stamp >= older_than or not timestamp(stamp) or not timestamp(older_than):
+        regressed = prior.get("_statusRegressed")
+        if not regressed and (not stamp or stamp > older_than or
+                              (stamp == older_than and text(current.get("stat")) == text(prior.get("stat")))):
             continue
         owner = text(current.get("busiId"))
-        if not owner or owner != text(prior.get("busiId")) or not parse_iso(prior.get("_observedAt")):
+        prior_owner = text(prior.get("_regressionOwner")) or text(prior.get("busiId"))
+        if not prior_owner or (owner and owner != prior_owner) or not parse_iso(prior.get("_observedAt")):
+            continue
+        high = timestamp(older_than)
+        changed = timestamp(stamp)
+        if not high:
+            continue
+        # Full refreshes can repeat the same source time with a different
+        # code, even if the catch-up feed never mentions this charger.
+        status = text(current.get("stat"))
+        old_status = text(prior.get("stat"))
+        if changed == high and status and old_status and status != old_status:
+            hold = current.get("_statusConflict")
+            if not hold or high > hold["stamp"]:
+                current = rows[key] = current.copy()
+                current["_statusConflict"] = dict(stamp=high, owner=prior_owner)
+        if regressed:
+            if owner and changed and changed >= high and status and parse_iso(current.get("_observedAt")):
+                continue
+        elif not owner or not changed or changed >= high:
             continue
         # Retain current inventory attributes, never restore deleted rows.
         held = current.copy()
@@ -167,6 +188,8 @@ def guard_inventory_times(rows, previous):
             if field in prior:
                 held[field] = prior[field]
         held["_statusRegressed"] = True
+        if not owner:
+            held["_regressionOwner"] = prior_owner
         rows[key] = held
 
 
@@ -207,7 +230,7 @@ def normalize_station(station_id: str, rows: list[dict[str, Any]]) -> dict[str, 
             "observedAt": iso(parse_iso(row.get("_observedAt"))) if parse_iso(row.get("_observedAt")) else None,
             "lastStartedAt": timestamp(row.get("lastTsdt")),
             "lastEndedAt": timestamp(row.get("lastTedt")),
-            "currentStartedAt": None if row.get("_statusConflict") else timestamp(row.get("nowTsdt")),
+            "currentStartedAt": None if row.get("_statusConflict") or row.get("_statusRegressed") else timestamp(row.get("nowTsdt")),
         })
     return {
         "id": station_id,
@@ -340,9 +363,10 @@ class Collector:
             if key in rows:
                 raise CollectionError("DUPLICATE_INVENTORY", "전체 목록에 중복 충전기 식별자가 있어 누락 여부를 확정하지 못했습니다.")
             # A public inventory row cannot supply our private conflict marker.
-            if "_statusConflict" in incoming:
-                incoming = incoming.copy()
-                del incoming["_statusConflict"]
+            for marker in ("_statusConflict", "_statusRegressed", "_regressionOwner"):
+                if marker in incoming:
+                    incoming = incoming.copy()
+                    del incoming[marker]
             rows[key] = incoming
         rows = {key: row for key, row in rows.items() if flag(row.get("delYn")) is not True}
         if not rows:
@@ -391,6 +415,7 @@ class Collector:
                 # Status payloads have no location or connector type; recover a real inventory.
                 raise CollectionError("NEW_CHARGER", "새 충전기의 상태를 수신해 위치 및 충전기 정보 재동기화가 필요합니다.")
             incoming_busi, previous_busi = text(incoming.get("busiId")), text(previous.get("busiId"))
+            previous_busi = text(previous.get("_regressionOwner")) or previous_busi
             if incoming_busi and previous_busi and incoming_busi != previous_busi:
                 raise CollectionError("ID_COLLISION", "같은 충전기 식별자의 운영기관이 변경되어 전체 재동기화가 필요합니다.")
             if _is_older(incoming, previous):
@@ -400,6 +425,7 @@ class Collector:
                 continue
             rows[key] = {**previous, **{key: value for key, value in incoming.items() if key in STATUS_FIELDS}}
             rows[key].pop("_statusRegressed", None)
+            rows[key].pop("_regressionOwner", None)
             # Keep the raw merge for identical-input diagnostics. Mask only the
             # public projection, including status shards derived from it.
             carry_conflict(previous, rows[key], incoming)
