@@ -367,7 +367,8 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: '24'
-      - uses: actions/deploy-pages@v5.0.1
+      - name: Deploy Pages
+        uses: actions/deploy-pages@v5.0.1
         id: deployment
         with:
           artifact_name: ev-data-${{ github.run_attempt }}
@@ -376,7 +377,8 @@ jobs:
           name: ev-data-${{ github.run_attempt }}
           path: .cache/pages-artifact
       - run: mkdir -p .pages && tar -xf .cache/pages-artifact/artifact.tar -C .pages
-      - id: verify
+      - name: Verify published Pages bytes
+        id: verify
         env:
           EV_STALE_UNTIL_MS: ${{ needs.build.outputs.receipt == 'success' && github.run_attempt == '1' && needs.build.outputs.stale_until || '' }}
         run: node scripts/verify-pages.mjs
