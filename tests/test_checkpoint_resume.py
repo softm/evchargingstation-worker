@@ -38,8 +38,8 @@ class CheckpointResumeTest(unittest.TestCase):
         self.assertIn('needs: [p0, p1, p2]', self.workflow)
         self.assertIn("contains(needs.*.result, 'success')", self.workflow)
         for condition in ("github.event.before == ", "github.run_attempt == '1'",
-                          "github.event.before == '917776552e03756a6d4038380f5192303b2034b8'",
-                          "startsWith(github.event.head_commit.message, '[ev-probe-04]')",
+                          "github.event.before == '13b8bcecddb1a4361f46af396d763aba7ae50caf'",
+                          "startsWith(github.event.head_commit.message, '[ev-probe-05]')",
                           "vars.PAUSE_EV_COLLECTION != 'true'", "vars.EV_STATUS_OWNER == 'actions'"):
             self.assertEqual(self.workflow.count(condition), 15)
         self.assertLess(self.workflow.index('gh api'), self.workflow.index('DATA_GO_KR_SERVICE_KEY'))

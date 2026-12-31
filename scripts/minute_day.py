@@ -338,6 +338,9 @@ def collect_slot(ctx, client, folder, deadline, result, audit=None):
     # coverage from a tie follow-up or an incomplete response.
     bootstrap = ctx.get('freshStart') and result.get('slot') == 0 and ctx.get('samples') == [] and not getattr(audit, 'pending', ())
     period = window((now-prior).total_seconds()) if bootstrap else observation_period(audit, now)
+    if ctx.get('freshStart') and not bootstrap:
+        # Keep nationwide input independent of aging individual corrections.
+        period = 2
     result.update(start=time.time(), period=period)
     try:
         batch = complete_feed(client, period, deadline, result)
@@ -398,6 +401,24 @@ def collect_slot(ctx, client, folder, deadline, result, audit=None):
     ctx['coverage'] = iso(bridge.started_at)
 
 
+def station_followup(client, audit, deadline, result):
+    # Same status endpoint, same arrival order. Never use these narrow reads
+    # to advance national coverage or fill a missing national minute.
+    seen = {key for source, _, _, data, _ in audit.evidence if source == 'primary'
+            for key in data}
+    stations = {e['statId'] for e in audit.pending if record_key(e) not in seen}
+    for station in sorted(stations):
+        require(time.time()+12 < deadline, 'SLOT_OVERRUN')
+        batch = client.fetch_all('getChargerStatus', statId=station, period=10)
+        require(batch.total_count == len(batch.items) and batch.pages == 1, 'PAGE_MISMATCH')
+        require(all(text(r.get('statId')) == station for r in batch.items), 'STATION_SCOPE')
+        incoming = project(batch.items)
+        wanted = {record_key(e) for e in audit.pending if e['statId'] == station}
+        filtered = {k:v for k,v in incoming.items() if k in wanted}
+        audit.record(batch, {}, filtered, {}, 'station')
+        result['stationFollowups'] = result.get('stationFollowups', 0) + 1
+
+
 def sample(ctx, slot, client, folder, audit=None):
     target = ctx['anchor'] + slot*60
     time.sleep(max(0, target-time.time()))
@@ -411,6 +432,14 @@ def sample(ctx, slot, client, folder, audit=None):
     client.request_trace = result['requests'] = []
     try:
         collect_slot(ctx, client, folder, target+60, result, audit)
+        if ctx.get('freshStart') and audit and audit.pending:
+            station_followup(client, audit, target+60, result)
+        if slot == 0 and ctx.get('baseConflictHistory') and os.environ.get('GITHUB_JOB','').startswith('p'):
+            station = next(iter(ctx['baseConflictHistory'].values()))['statId']
+            scoped = client.fetch_all('getChargerStatus', statId=station, period=10)
+            require(scoped.total_count == len(scoped.items) and scoped.pages == 1, 'PAGE_MISMATCH')
+            require(all(text(r.get('statId')) == station for r in scoped.items), 'STATION_SCOPE')
+            print('EV scoped status rows', len(scoped.items), flush=True)
         if (slot in (1, 2, 3) and ctx.get('baseConflictHistory')
                 and os.environ.get('GITHUB_JOB') in ('p0', 'p1', 'p2')):
             from scripts.hold_check import observe_holds

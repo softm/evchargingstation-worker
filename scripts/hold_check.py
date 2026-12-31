@@ -16,7 +16,7 @@ def classify_hold(event, batch):
     seen = parse_iso(row.get('_observedAt'))
     status = text(row.get('stat'))
     if (flag(row.get('delYn')) is not False or not stamp or not seen
-            or not batch.started_at <= seen <= batch.completed_at or stamp > iso(seen)
+            or not iso(batch.started_at) <= iso(seen) <= iso(batch.completed_at) or stamp > iso(seen)
             or not event['operator'] or event['operator'] != event['inventoryOperator']
             or text(row.get('busiId')) != event['operator'] or not status):
         return {'result': 'unverified'}
