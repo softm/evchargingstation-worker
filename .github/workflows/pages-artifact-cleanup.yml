@@ -1,0 +1,105 @@
+name: Inspect completed EV Pages artifacts
+on:
+  workflow_run:
+    workflows: ['Collect and deploy EV data']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ev-pages-artifact-cleanup-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: >-
+      github.repository == 'softm/evchargingstation-worker' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      eligible: ${{ steps.plan.outputs.eligible }}
+    steps:
+      # Trusted current main code; artifact contents are data and are never executed.
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/github-script@v8
+        id: source
+        with:
+          script: |
+            const {prepare} = await import('${{ github.workspace }}/scripts/pages-artifact-cleanup.mjs');
+            await prepare({github, context, core});
+      - uses: actions/download-artifact@v4
+        if: steps.source.outputs.pages_id != ''
+        with:
+          artifact-ids: ${{ steps.source.outputs.pages_id }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: .cache/audit-pages
+          merge-multiple: true
+      - name: Extract the completed publication
+        if: steps.source.outputs.pages_id != ''
+        run: mkdir -p .pages && tar -xf .cache/audit-pages/artifact.tar -C .pages
+      - uses: actions/download-artifact@v4
+        if: steps.source.outputs.pages_id != '' && steps.source.outputs.receipt_id != ''
+        with:
+          artifact-ids: ${{ steps.source.outputs.receipt_id }}
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: .cache
+          merge-multiple: true
+      - name: Build bounded publication evidence
+        if: steps.source.outputs.pages_id != ''
+        env:
+          SOURCE_REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          PAGES_ARTIFACT_ID: ${{ steps.source.outputs.pages_id }}
+          PUBLICATION: ${{ steps.source.outputs.publication }}
+          VERIFICATION: ${{ steps.source.outputs.verification }}
+          RECEIPT_CONFIRMED: ${{ steps.source.outputs.receipt_confirmed }}
+        run: node scripts/publication-audit.mjs
+      - name: Preserve publication audit before considering cleanup
+        if: steps.source.outputs.pages_id != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ev-audit-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: publication-audit/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/github-script@v8
+        id: plan
+        if: steps.source.outputs.pages_id != ''
+        with:
+          script: |
+            const {run} = await import('${{ github.workspace }}/scripts/pages-artifact-cleanup.mjs');
+            await run({github, context, core}, 'publication-audit');
+  apply:
+    needs: plan
+    # Authorized automatic cleanup. Set the repository variable to disabled for an emergency stop.
+    if: needs.plan.outputs.eligible == 'true' && vars.EV_PAGES_ARTIFACT_CLEANUP != 'disabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ev-audit-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          path: audit-input
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const {run} = await import('${{ github.workspace }}/scripts/pages-artifact-cleanup.mjs');
+            await run({github, context, core, apply: true});
