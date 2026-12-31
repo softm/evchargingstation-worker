@@ -205,6 +205,51 @@ class StatusConnectionTests(unittest.TestCase):
             self.assertNotIn("serviceKey", log.getvalue())
             self.assertEqual(log.getvalue().count("stage connect"), 3)
 
+    def test_parallel_inventory_bounds_late_page_connect_and_preserves_reads(self):
+        import io
+        import json
+        from unittest.mock import patch
+        for offline in (True, False):
+            connects, reads = [], []
+
+            def connected(conn):
+                connects.append(conn.timeout)
+                if offline and len(connects) > 1:
+                    raise TimeoutError("connection failed")
+                conn.sock = Mock()
+
+            def respond(handler, connection, request, **kwargs):
+                conn = connection("example.invalid", timeout=request.timeout)
+                conn.connect()
+                reads.append(conn.sock.settimeout.call_args.args[0])
+                if len(reads) in (2, 3):
+                    raise TimeoutError("late headers")
+                first = len(reads) == 1
+                body = dict(resultCode="00", totalCount=11, pageNo=1 if first else 2,
+                            items=dict(item=[dict(id=i) for i in (range(10) if first else [10])]))
+                result = io.BytesIO(json.dumps(body).encode())
+                result.msg, result.code, result.info = "OK", 200, lambda: {}
+                return result
+
+            client = OpenDataClient("test", page_size=10, inventory_workers=3,
+                                    status_page_size=7500, network_retry_timeout=60,
+                                    sleeper=lambda _: None)
+            with self.subTest(offline=offline), \
+                    patch("server.client.API_BASE", "https://example.invalid"), \
+                    patch("urllib.request.HTTPSHandler.do_open", respond), \
+                    patch("http.client.HTTPSConnection.connect", connected), \
+                    patch("socket.create_connection", side_effect=AssertionError("unexpected network")):
+                if offline:
+                    with self.assertRaises(CollectionError) as failure:
+                        client.fetch_all("getChargerInfo")
+                    self.assertEqual(failure.exception.code, "NETWORK_ERROR")
+                else:
+                    self.assertEqual(client.fetch_all("getChargerInfo").total_count, 11)
+                self.assertEqual(connects, [8, 8, 8, 8])
+                self.assertEqual(reads, [30] if offline else [30, 30, 60, 60])
+                self.assertEqual(client.connect_timeouts, [])
+                self.assertEqual((client.budget.used, client.budget.retries), (4, 2))
+
     def test_body_timeout_is_distinct_and_does_not_leak_payload(self):
         import io
         import os
