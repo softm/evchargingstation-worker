@@ -188,3 +188,71 @@ class InventoryAbort(TestCase):
                     self.assertEqual(client.fetch_all('getChargerInfo').total_count, 40)
                     self.assertCountEqual(final, [2, 3])
                     self.assertEqual((client.budget.used, client.budget.retries), (8, 4))
+
+    def test_two_distinct_inventory_resets_limit_new_pages_for_this_batch_only(self):
+        from collections import Counter
+        from threading import Barrier, Lock
+        from unittest.mock import patch
+        from server.client import _InventoryGate
+
+        gates = []
+        def gate(workers):
+            gates.append(_InventoryGate(workers))
+            return gates[-1]
+
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                calls = Counter()
+                first = Barrier(3, timeout=4)
+                reset = Barrier(3, timeout=4)
+                lock = Lock()
+                clean = False
+                def opener(request, timeout):
+                    page = int(parse_qs(urlsplit(request.full_url).query)['pageNo'][0])
+                    with lock:
+                        calls[page] += 1
+                        attempt = calls[page]
+                    if not clean:
+                        if page in (2,3,4) and attempt == 1:
+                            first.wait()
+                        if page in (2,3) and attempt == 1:
+                            error = ConnectionResetError()
+                            error.ev_stage = 'headers'
+                            raise error
+                        if page in (2,3,4):
+                            reset.wait()
+                        if page > 4:
+                            with gates[-1].condition:
+                                self.assertLessEqual(gates[-1].active, 2)
+                        if fail and page == 8:
+                            error = ConnectionResetError()
+                            error.ev_stage = 'headers'
+                            raise error
+                    return io.BytesIO(json.dumps(dict(resultCode='00', pageNo=page, totalCount=80,
+                        items=dict(item=[dict(statId=str(page), chgerId='01')]*10))).encode())
+
+                client = OpenDataClient('test', inventory_workers=3, page_size=10,
+                                        status_page_size=10, network_retry_timeout=60,
+                                        sleeper=lambda _:None, opener=opener)
+                with patch('server.client._InventoryGate', side_effect=gate):
+                    if fail:
+                        with self.assertRaises(CollectionError) as errors:
+                            client.fetch_all('getChargerInfo')
+                        self.assertEqual(errors.exception.code, 'NETWORK_ERROR')
+                        self.assertEqual(calls[8], 3)
+                    else:
+                        batch = client.fetch_all('getChargerInfo')
+                        self.assertEqual([x['statId'] for x in batch.items[::10]], list(map(str, range(1,9))))
+                    self.assertEqual(gates[-1].limit, 2)
+                    self.assertEqual(client.budget.used, sum(calls.values()))
+                    self.assertEqual(client.budget.retries, 4 if fail else 2)
+                    clean = True
+                    self.assertEqual(client.fetch_all('getChargerInfo').total_count, 80)
+                    self.assertEqual(gates[-1].limit, 3)
+
+    def test_single_page_repeated_reset_does_not_reduce_parallelism(self):
+        from server.client import _InventoryGate
+        gate = _InventoryGate(3)
+        gate.header_reset(5)
+        gate.header_reset(5)
+        self.assertEqual(gate.limit, 3)
