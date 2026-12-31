@@ -212,3 +212,63 @@ class Recovery(TestCase):
             row = dict(self.b, **change)
             inventory_followup(self.ctx, self.batch(row), {record_key(row): row}, 'primary')
             self.assertNotIn('followup', self.ctx['inventoryHistory'][0])
+
+    def test_failed_subset_is_evidence_only_across_handoff(self):
+        from scripts.cadence import read, save
+        from scripts.correction_history import Observation
+        from scripts.minute_day import summary
+        key = record_key(self.a)
+        for source in ('primary', 'recovery'):
+            with self.subTest(source=source):
+                self.client.reset_mock()
+                original = dict(self.a, stat='2')
+                other = dict(self.a, chgerId='02')
+                prior = iso(self.t-timedelta(seconds=180 if source == 'recovery' else 60))
+                self.ctx.update(rows={key: original, record_key(other): other}, coverage=prior,
+                                samples=[], correctionHistory=[])
+                # One known tie and one newer row alongside a new identity
+                # whose official station lookup has no update time.
+                newer = dict(other, stat='4', statUpdDt='20261229190001')
+                failed = self.batch(dict(self.a, _observedAt=iso(self.t)), newer, self.b)
+                invalid = self.batch(dict(self.b, delYn='N', statUpdDt=''))
+                prefix = [self.batch(other)] if source == 'recovery' else []
+                self.client.fetch_all.side_effect = [*prefix, failed, invalid]
+                audit = Observation(self.ctx['correctionHistory'], 0)
+                sample = dict(slot=0, ok=False, calls=len(prefix)+2, error='INVALID_STATUS')
+                with patch('scripts.minute_day.utcnow', return_value=self.t):
+                    with self.assertRaisesRegex(CollectionError, 'INVALID_STATUS'):
+                        collect_slot(self.ctx, self.client, self.path, time.time()+60, sample, audit)
+                audit.finish(sample)
+                self.ctx['samples'].append(sample)
+                restored = read(self.path, save(self.path, 'checkpoint.gz', self.ctx))
+                event, = restored['correctionHistory']
+                self.assertEqual((event['source'], event['before'], event['after'], event['originOK']),
+                                 (source, '2', '3', False))
+                self.assertEqual(restored['coverage'], prior)
+                self.assertEqual(restored['rows'], {key: original, record_key(other): other})
+                report = summary(restored['samples'], sample['start'])
+                self.assertEqual(report['corrections'], 1)
+                self.assertEqual(report['invalid'], [0])
+                self.assertFalse(report['passed'])
+                self.assertEqual(self.client.fetch_all.call_count, len(prefix)+2)
+
+    def test_failed_bridge_preserves_primary_and_records_reversal(self):
+        from scripts.correction_history import Observation, counts
+        from scripts.minute_day import summary
+        key = record_key(self.a)
+        self.ctx['rows'][key] = dict(self.a, stat='2')
+        self.ctx['coverage'] = iso(self.t-timedelta(seconds=180))
+        audit = Observation([], 0)
+        sample = dict(slot=0, ok=False, calls=3, error='INVALID_STATUS')
+        self.client.fetch_all.side_effect = [
+            self.batch(self.a), self.batch(dict(self.a, stat='2'), self.b),
+            self.batch(dict(self.b, delYn='N', statUpdDt=''))]
+        with patch('scripts.minute_day.utcnow', return_value=self.t):
+            with self.assertRaisesRegex(CollectionError, 'INVALID_STATUS'):
+                collect_slot(self.ctx, self.client, self.path, time.time()+60, sample, audit)
+        audit.finish(sample)
+        self.assertEqual(self.ctx['rows'][key]['stat'], '3')
+        self.assertEqual(counts(audit.history), {'conflict': 2})
+        report = summary([sample], sample['start'])
+        self.assertEqual((report['corrections'], report['partialCorrections']), (2, 1))
+        self.assertFalse(report['passed'])
