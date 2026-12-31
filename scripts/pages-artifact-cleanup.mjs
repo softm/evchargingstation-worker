@@ -4,6 +4,12 @@ import {createHash} from 'node:crypto';
 const REPOSITORY = 'softm/evchargingstation-worker';
 const WORKFLOW = '.github/workflows/collect-and-deploy.yml';
 const MAINTENANCE = 'Inspect completed EV Pages artifacts';
+function sourceEvent(context, sourceRunId) {
+  if (context.eventName === 'workflow_run' && context.payload.action === 'completed') return context.payload.workflow_run;
+  if (['schedule', 'workflow_dispatch', 'push'].includes(context.eventName) && context.ref === 'refs/heads/main' &&
+      /^\d+$/.test(String(sourceRunId || ''))) return {id:Number(sourceRunId)};
+  throw new Error('Unexpected cleanup context');
+}
 const stepOutcome = (jobs, name) => jobs.find(j => j.name === 'deploy')?.steps?.find(s => s.name === name)?.conclusion || 'skipped';
 
 // Return no candidate on any missing, stale or ambiguous evidence.
@@ -47,11 +53,11 @@ export function cleanupPlan({run, jobs, artifacts, auditArtifacts, auditRunId, a
 }
 
 // Invoked only by the independent completed-run workflow. Tests inject the client.
-export async function cleanup({github, context, core, audit, apply = false, now = Date.now}) {
-  if (context.eventName !== 'workflow_run' || context.payload.action !== 'completed' ||
-      context.workflow !== MAINTENANCE ||
+export async function cleanup({github, context, core, audit, apply = false, now = Date.now, sourceRunId = process.env.SOURCE_RUN_ID}) {
+  if (context.workflow !== MAINTENANCE ||
       `${context.repo.owner}/${context.repo.repo}` !== REPOSITORY) throw new Error('Unexpected cleanup context');
-  const event = context.payload.workflow_run;
+  const event = sourceEvent(context, sourceRunId);
+  if (!event.run_attempt) event.run_attempt = (await github.rest.actions.getWorkflowRun({...context.repo,run_id:event.id})).data.run_attempt;
   const args = {...context.repo, run_id: event.id};
   async function inspect() {
     const {data: run} = await github.rest.actions.getWorkflowRun(args);
@@ -114,15 +120,14 @@ export async function run(options, directory = 'audit-input') {
 }
 
 // Read-only preparation. Old workflows lacking the named verification step are retained.
-export async function prepare({github, context, core}) {
-  if (context.eventName !== 'workflow_run' || context.payload.action !== 'completed' ||
-      context.workflow !== MAINTENANCE || `${context.repo.owner}/${context.repo.repo}` !== REPOSITORY)
+export async function prepare({github, context, core, sourceRunId = process.env.SOURCE_RUN_ID}) {
+  if (context.workflow !== MAINTENANCE || `${context.repo.owner}/${context.repo.repo}` !== REPOSITORY)
     throw new Error('Unexpected audit context');
-  const event = context.payload.workflow_run, args = {...context.repo, run_id: event.id};
+  const event = sourceEvent(context, sourceRunId), args = {...context.repo, run_id: event.id};
   const {data: source} = await github.rest.actions.getWorkflowRun(args);
   if (source.path !== WORKFLOW || source.head_branch !== 'main' || source.repository?.full_name !== REPOSITORY ||
       source.head_repository?.full_name !== REPOSITORY || source.status !== 'completed' ||
-      source.run_attempt !== event.run_attempt) throw new Error('Source changed or not trusted');
+      (event.run_attempt && source.run_attempt !== event.run_attempt)) throw new Error('Source changed or not trusted');
   const jobs = await github.paginate('GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
     {...args, attempt_number: source.run_attempt, per_page: 100});
   const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {...args, per_page: 100});
@@ -135,6 +140,8 @@ export async function prepare({github, context, core}) {
     core.info('Failed, rerun or unverified publication; preserve all source artifacts');
     return;
   }
+  core.setOutput('source_sha', source.head_sha);
+  core.setOutput('source_attempt', String(source.run_attempt));
   core.setOutput('pages_id', String(pages[0].id));
   const receipts = artifacts.filter(a => a.name === `ev-receipt-${source.run_attempt}` && !a.expired);
   if (receipts.length === 1) core.setOutput('receipt_id', String(receipts[0].id));
