@@ -428,8 +428,10 @@ class OpenDataClient:
         inventory_probe = (operation == "getChargerInfo" and self.status_page_size
                            and self.network_retry_timeout)
         if (bounded or inventory_probe) and opener is urlopen:
-            # Later pages retain their original connect and read limits.
-            handler = _StatusHTTPSHandler if page_no == 1 else _ObservedHTTPSHandler
+            # Each parallel inventory page opens a fresh connection. Bound setup
+            # even on late pages, without cutting short a slow inventory read.
+            parallel_inventory = inventory_probe and self._inventory_gate is not None
+            handler = _StatusHTTPSHandler if page_no == 1 or parallel_inventory else _ObservedHTTPSHandler
             opener = build_opener(handler()).open
         # Give the first attempt 30s instead of 20s, borrowing 10s from
         # the final retry. Keep the production 80s timeout sum.
