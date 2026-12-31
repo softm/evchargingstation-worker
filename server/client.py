@@ -299,11 +299,13 @@ class _ObservedConnection(HTTPSConnection):
 
 
 class _StatusConnection(_ObservedConnection):
+    connect_seconds = STATUS_CONNECT_SECONDS
+
     def connect(self):
         # Reserve time for a fresh runner before the 10-minute checkpoint expires.
         # Keep the provider's existing, longer wait for headers and body.
         read_timeout = self.timeout
-        self.timeout = min(STATUS_CONNECT_SECONDS, read_timeout)
+        self.timeout = min(self.connect_seconds, read_timeout)
         try:
             super().connect()
         except TimeoutError:
@@ -318,9 +320,19 @@ class _ObservedHTTPSHandler(HTTPSHandler):
         return self.do_open(_ObservedConnection, req, context=self._context)
 
 
+class _RetryStatusConnection(_StatusConnection):
+    connect_seconds = 4
+
+
 class _StatusHTTPSHandler(HTTPSHandler):
+    connection = _StatusConnection
+
     def https_open(self, req):
-        return self.do_open(_StatusConnection, req, context=self._context)
+        return self.do_open(self.connection, req, context=self._context)
+
+
+class _RetryStatusHTTPSHandler(_StatusHTTPSHandler):
+    connection = _RetryStatusConnection
 
 
 class _InventoryAborted(Exception):
@@ -386,6 +398,7 @@ class OpenDataClient:
         clock: Callable[[], datetime] = utcnow,
         sleeper: Callable[[float], None] = time.sleep,
         inventory_workers: int = 1,
+        fast_connect_retry: bool = False,
     ):
         if not service_key.strip():
             raise CollectionError("UNCONFIGURED", "DATA_GO_KR_SERVICE_KEY 설정이 필요합니다.")
@@ -414,6 +427,7 @@ class OpenDataClient:
         self.clock = clock
         self.sleeper = sleeper
         self.inventory_workers = inventory_workers
+        self.fast_connect_retry = fast_connect_retry
 
     def _page(self, operation: str, page_no: int, parameters: dict[str, Any]) -> Page:
         abort = self._inventory_abort
@@ -450,6 +464,10 @@ class OpenDataClient:
         # Give the first attempt 30s instead of 20s, borrowing 10s from
         # the final retry. Keep the production 80s timeout sum.
         large_first = bounded and page_no == 1 and self.page_size >= 7500 and self.retries == 2
+        # Only the first production delta may rotate early. Preserve full
+        # setup time after any response, mixed error, or inventory request.
+        fast_delta = (large_first and self.fast_connect_retry and self.opener is urlopen
+                      and not self.budget.used and not self.connect_timeouts)
         timeout = min(30 if large_first else 20, self.timeout) if bounded else self.timeout
         header_resets = 0
         for attempt in range(self.retries + 1):
@@ -461,6 +479,8 @@ class OpenDataClient:
                 raise CollectionError("SLOT_OVERRUN", "The minute ended before this attempt.")
             if abort is not None and abort.is_set():
                 raise _InventoryAborted()
+            fast = fast_delta and attempt > 0 and len(self.connect_timeouts) == attempt
+            attempt_opener = build_opener(_RetryStatusHTTPSHandler()).open if fast else opener
             self.budget.consume(operation, retry=attempt > 0)
             trace = None
             if self.request_trace is not None:
@@ -471,7 +491,7 @@ class OpenDataClient:
             setup_timeout = False
             started = time.monotonic()
             try:
-                with opener(request, timeout=timeout) as response:
+                with attempt_opener(request, timeout=timeout) as response:
                     stage = "body"
                     payload = response.read(MAX_RESPONSE_BYTES + 1)
                 if trace is not None:
@@ -518,7 +538,7 @@ class OpenDataClient:
                         category = "refused"
                     if isinstance(reason, _StatusConnectTimeout):
                         stage = "connect"
-                        timeout = min(timeout, STATUS_CONNECT_SECONDS)
+                        timeout = min(timeout, _RetryStatusConnection.connect_seconds if fast else STATUS_CONNECT_SECONDS)
                     elif stage == "request":
                         stage = getattr(reason, "ev_stage", stage)
                     if trace is not None:

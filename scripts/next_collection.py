@@ -70,7 +70,19 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_s
         if stamp.tzinfo is not None and 0 <= current - stamp.timestamp() <= PERIOD:
             failed = stamp.timestamp()
             if not prior_failure:
-                return int(failed) + 60
+                due = int(failed) + 60
+                # #1134: the first runner exhausted setup three times, yet
+                # spent 23s waiting after ledger save. Yield the existing
+                # handoff now. The receiver is marked as a prior failure.
+                if connect_exhausted and retry_coverage:
+                    try:
+                        base = dt.datetime.fromisoformat(retry_coverage)
+                        if (base.tzinfo is not None and PERIOD <= failed - base.timestamp()
+                                < 2 * PERIOD - 60):
+                            return min(due, current + LEAD)
+                    except (TypeError, ValueError, OverflowError, OSError):
+                        pass
+                return due
             # A delta can escalate to a multi-minute national rebuild. Count
             # that work toward the five-minute interval only on this handoff.
             # Dispatch no sooner than a minute after setup, with no extra POST.
