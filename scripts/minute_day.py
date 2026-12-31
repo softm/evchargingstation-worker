@@ -320,6 +320,15 @@ def recover_extended_audit(ctx, client, folder, deadline, result, audit, prior,
         recovery['error'] = exc.code
 
 
+def exhausted_page_reset(result, period):
+    pair = result.get('requests', [])[-2:]
+    return (len(pair) == 2 and pair[0].get('page', 0) > 1
+            and all(row.get('operation') == 'getChargerStatus'
+                    and row.get('period') == period and row.get('page') == pair[0]['page']
+                    and row.get('attempt') == n and row.get('kind') == 'reset'
+                    and row.get('stage') == 'headers' for n, row in enumerate(pair, 1)))
+
+
 def collect_slot(ctx, client, folder, deadline, result, audit=None):
     prior = parse_iso(ctx['coverage'])
     now = utcnow()
@@ -331,6 +340,10 @@ def collect_slot(ctx, client, folder, deadline, result, audit=None):
     except CollectionError as exc:
         if period > 2 and exc.code == 'MOVING_TOTAL' and result.get('discarded') == ['MOVING_TOTAL']:
             result['discarded'].append(exc.code)
+            recover_extended_audit(ctx, client, folder, deadline, result, audit, prior, exc.code)
+        elif period > 2 and exc.code == 'NETWORK_ERROR' and exhausted_page_reset(result, period):
+            # The expanded feed never completed. Keep the original exception,
+            # discarded reads and both attempts even when the short feed works.
             recover_extended_audit(ctx, client, folder, deadline, result, audit, prior, exc.code)
         raise
     result.update(batchStart=batch.started_at.timestamp(), end=batch.completed_at.timestamp(),

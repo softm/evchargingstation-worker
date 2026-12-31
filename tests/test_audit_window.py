@@ -213,3 +213,55 @@ class AuditWindow(TestCase):
             self.assertNotIn('statId', line)
         self.assertEqual(json.loads(primary.removeprefix('EV shadow detail '))['error'], 'INVALID_STATUS')
         self.assertEqual(json.loads(recovery.removeprefix('EV shadow detail '))['different'], 0)
+
+    def page_resets(self, stage='headers', remaining=21, limit=6):
+        import io
+        import json
+        from scripts.status_recovery import ShadowClient
+        from server.client import CallBudget
+        self.observe(0)
+        self.observe(1)
+        now = self.origin + timedelta(minutes=2)
+        self.prior = self.ctx['coverage']
+        def opener(request, timeout):
+            n = client.budget.used
+            if n in (4, 5):
+                error = ConnectionResetError()
+                error.ev_stage = stage
+                raise error
+            page, total = {1:(1,11), 2:(2,12), 3:(1,11), 6:(1,1)}[n]
+            items = [self.other] if n == 6 else [self.row]*10
+            return io.BytesIO(json.dumps(dict(resultCode='00', pageNo=page, totalCount=total,
+                                               items=dict(item=items))).encode())
+        client = ShadowClient('test', page_size=10, status_page_size=10, retries=1,
+                              clock=lambda:now, opener=opener, sleeper=lambda _:None,
+                              budget=CallBudget(limit, limit))
+        client.request_trace = []
+        self.result = dict(slot=289, ok=False, requests=client.request_trace)
+        audit = Observation(self.history, 289)
+        with patch('scripts.minute_day.utcnow', return_value=now), self.assertRaises(CollectionError) as exc:
+            collect_slot(self.ctx, client, self.folder, time.time()+remaining, self.result, audit)
+        self.assertEqual(exc.exception.code, 'NETWORK_ERROR')
+        self.result.update(error=exc.exception.code, calls=client.budget.used, retries=client.budget.retries)
+        audit.finish(self.result)
+        self.assertEqual(self.history[0]['checks'][-1]['result'], 'failed')
+        self.assertEqual(self.result['discarded'], ['MOVING_TOTAL'])
+        self.assertEqual(self.result['retries'], 1)
+        return [(row['period'], row['page']) for row in client.request_trace]
+
+    def test_extended_reread_two_header_resets_preserve_failure_and_recover(self):
+        self.assertEqual(self.page_resets(), [(5,1),(5,2),(5,1),(5,2),(5,2),(2,1)])
+        self.assertEqual(self.result['recovery']['reason'], 'NETWORK_ERROR')
+        self.assertEqual(self.result['recovery']['compared'], 1)
+        self.assertEqual(self.ctx['coverage'], iso(self.origin+timedelta(minutes=2)))
+        self.assertFalse(self.result['ok'])
+
+    def test_reset_recovery_does_not_spend_without_evidence_or_headroom(self):
+        for options in (dict(stage='request'), dict(limit=5), dict(remaining=11)):
+            with self.subTest(options=options):
+                case = AuditWindow()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                self.assertEqual(len(case.page_resets(**options)), 5)
+                self.assertNotIn('recovery', case.result)
+                self.assertEqual(case.ctx['coverage'], case.prior)
