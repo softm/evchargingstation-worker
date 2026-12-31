@@ -169,7 +169,11 @@ def classify(event, observations, sample):
         return 'unverified_input'
     primary = next((r for r in observations if r['source']=='primary'), None)
     if not primary:
-        return 'absent'
+        # A scoped primary status query is still the official status feed.
+        # It cannot confirm an unrelated identity, or replace a failed slot.
+        primary = next((r for r in observations if r['source']=='station'), None)
+        if not primary:
+            return 'absent'
     # A bridge can disprove a primary reading, but cannot replace it.
     if not event['operator'] or any(r['operator'] != event['operator'] for r in observations):
         return 'unverified_operator'

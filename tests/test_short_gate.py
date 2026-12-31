@@ -73,3 +73,23 @@ class ShortGate(TestCase):
             self.assertEqual(client.fetch_all.call_count, 2)
             self.assertNotIn('stationChecks',events[3])
             self.assertEqual(events[2]['stationChecks'][0]['slot'],1)
+
+    def test_scoped_correction_keeps_national_input_separate(self):
+        from scripts.minute_day import station_followup, Observation
+        from server.client import Batch, CollectionError, iso, utcnow
+        from unittest.mock import Mock
+        import time
+        now = utcnow()
+        event = dict(slot=1,statId='AB',chgerId='01')
+        audit = Observation([event],2)
+        row = dict(statId='AB',chgerId='01',busiId='A',stat='3',
+                   statUpdDt='20261230150000', _observedAt=iso(now))
+        client = Mock()
+        client.fetch_all.return_value = Batch([row], now, now,1,1)
+        station_followup(client,audit,time.time()+60,{})
+        client.fetch_all.assert_called_once_with('getChargerStatus',statId='AB',period=10)
+        self.assertEqual(audit.evidence[0][0], 'station')
+        client.fetch_all.return_value = Batch([dict(row,statId='CD')],now,now,1,1)
+        with self.assertRaisesRegex(CollectionError,'STATION_SCOPE'):
+            station_followup(client,audit,time.time()+60,{})
+        self.assertEqual(len(audit.evidence),1)
