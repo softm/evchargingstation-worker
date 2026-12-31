@@ -413,13 +413,10 @@ def sample(ctx, slot, client, folder, audit=None):
         collect_slot(ctx, client, folder, target+60, result, audit)
         if (slot in (1, 2, 3) and ctx.get('baseConflictHistory')
                 and os.environ.get('GITHUB_JOB') in ('p0', 'p1', 'p2')):
-            from scripts.hold_check import classify_hold
-            hold = next(iter(ctx['baseConflictHistory'].values()))
-            require(time.time()+12 < target+60, 'INVENTORY_TIMEOUT')
-            info = client.fetch_all('getChargerInfo', statId=hold['statId'])
-            reading = classify_hold(hold, info)
-            hold.setdefault('stationChecks', []).append(dict(slot=slot, **reading))
-            print('EV held inventory observation', slot, reading['result'], flush=True)
+            from scripts.hold_check import observe_holds
+            results = observe_holds(ctx['baseConflictHistory'], client, slot, target+60)
+            result['holdChecks'] = results
+            print('EV held inventory observation', slot, json.dumps(results), flush=True)
         require(abs(result['start']-target) < 2, 'SLOT_MISSED')
         require(time.time() < target+60, 'SLOT_OVERRUN')
         result['ok'] = True
