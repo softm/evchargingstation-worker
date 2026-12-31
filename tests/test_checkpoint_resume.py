@@ -38,11 +38,29 @@ class CheckpointResumeTest(unittest.TestCase):
         self.assertIn('needs: [p0, p1, p2]', self.workflow)
         self.assertIn("contains(needs.*.result, 'success')", self.workflow)
         for condition in ("github.event.before == ", "github.run_attempt == '1'",
-                          "github.event.before == '13b8bcecddb1a4361f46af396d763aba7ae50caf'",
-                          "startsWith(github.event.head_commit.message, '[ev-probe-05]')",
+                          "github.event.before == 'e4a9a19b8cb0dc738fed31e55a6e45671aeaf0ab'",
+                          "startsWith(github.event.head_commit.message, '[ev-probe-06]')",
                           "vars.PAUSE_EV_COLLECTION != 'true'", "vars.EV_STATUS_OWNER == 'actions'"):
             self.assertEqual(self.workflow.count(condition), 15)
         self.assertLess(self.workflow.index('gh api'), self.workflow.index('DATA_GO_KR_SERVICE_KEY'))
-        for date, reserve, production in [('2026-12-31', 17292, 12708), ('2027-01-01', 8646, 21354)]:
+        for date, reserve, production in [('2026-12-31', 17292, 12708), ('2027-01-01', 8310, 21690), ('2027-01-02', 1092, 28908)]:
             self.assertEqual(allowance(date), reserve)
             self.assertEqual(ceiling(30000, date), production)
+
+    def test_kst_launch_window_and_cross_midnight_reservations(self):
+        from datetime import datetime
+        from scripts.minute_day import in_start_window, LAST, PROBE_SLOTS, SLOT_LIMIT
+        from server.client import KST
+        for stamp, valid in [('01 00:59:59', False), ('01 01:00:00', True),
+                             ('01 02:59:59', True), ('01 03:00:00', False),
+                             ('02 01:00:00', False)]:
+            anchor = datetime.fromisoformat('2027-01-' + stamp + '+09:00')
+            self.assertEqual(in_start_window(anchor), valid)
+            if valid:
+                calls = {'2027-01-01': PROBE_SLOTS * SLOT_LIMIT, '2027-01-02': 0}
+                for slot in range(LAST+1):
+                    for offset in (0, 59):
+                        day = datetime.fromtimestamp(anchor.timestamp()+60*slot+offset, KST)
+                        calls[day.date().isoformat()] += SLOT_LIMIT // 2
+                for date, used in calls.items():
+                    self.assertLessEqual(used, allowance(date))

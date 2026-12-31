@@ -20,22 +20,31 @@ ROOT = Path('.minute-shadow')
 LAST = 1440
 WIDTH = 288
 SLOT_LIMIT = 6
-# Two earlier measurements remain live on their original SHAs.
+# Preserve earlier KST reservations and the conservative headroom check.
 # Maximum per minute: original 3, recovery 6, correction audit 6.
 RESERVE = (LAST + 1) * (3 + 6 + SLOT_LIMIT)
-DATES = ('2026-12-31', '2027-01-01')
+DATES = ('2027-01-01', '2027-01-02')
+START_HOUR, STOP_HOUR = 1, 3
+PROBE_SLOTS = 5
 ROTATIONS = 6
 SEGMENTS = 6 + ROTATIONS
 
-# Dec 31 can contain the previous tail and the new start. Budget both
-# independently even if the preceding runner finished earlier than expected.
+def in_start_window(local):
+    return local.date().isoformat() == DATES[0] and START_HOUR <= local.hour < STOP_HOUR
+
+
 def allowance(day):
     if day in ('2026-12-29', '2026-12-30'):
         return RESERVE
-    if day == DATES[0]:
+    if day == '2026-12-31':
         return 2*(LAST+1)*SLOT_LIMIT
-    return (LAST+1)*SLOT_LIMIT if day == DATES[1] else 0
-
+    # Only one probe can make requests. Count it separately from s0.
+    if day == DATES[0]:
+        return (PROBE_SLOTS + LAST - 60*START_HOUR) * SLOT_LIMIT
+    if day == DATES[1]:
+        # Include the closing sample and an attempt crossing midnight.
+        return (60*STOP_HOUR + 2) * SLOT_LIMIT
+    return 0
 
 
 def ceiling(limit, day):
@@ -177,8 +186,9 @@ def checkpoint_row(row):
 def initial(limit):
     cache = Path('.cache/evchargingstation')
     ledger = json.loads((cache/'budget.json').read_bytes())
-    today = utcnow().astimezone(KST).date().isoformat()
-    require(utcnow().astimezone(KST).hour >= 15 and today == DATES[0] and limit > RESERVE+100 and ledger['date'] <= today
+    local = utcnow().astimezone(KST)
+    today = local.date().isoformat()
+    require(in_start_window(local) and limit > RESERVE+100 and ledger['date'] <= today
             and (ledger['date'] < today or 0 <= ledger['calls'] <= ceiling(limit, today)-100),
             'NO_HEADROOM')
     base = json.loads((cache/'state.json').read_bytes())
@@ -497,12 +507,13 @@ def main():
     if part == 0:
         ctx = initial(int(os.environ['DAY_LIMIT']))
         ctx['anchor'] = int(time.time()) + 3
+        require(in_start_window(datetime.fromtimestamp(ctx['anchor'], KST)), 'OUTSIDE_START_WINDOW')
         check_start(ctx['coverage'], ctx['anchor'])
     else:
         ctx = read(ROOT, dict(name='checkpoint.gz', sha256=os.environ['PREVIOUS']))
     first = len(ctx['samples'])
     handoffs = ctx.setdefault('handoffs', [])
-    stop = 5 if first < 5 else min((first//WIDTH + 1)*WIDTH, LAST)
+    stop = PROBE_SLOTS if first < PROBE_SLOTS else min((first//WIDTH + 1)*WIDTH, LAST)
     if stop == LAST:
         stop += 1
     streak = 0

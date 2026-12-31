@@ -35,9 +35,9 @@ class Rotation(TestCase):
                 GITHUB_RUN_ATTEMPT='1', GITHUB_SHA='abc', GITHUB_RUN_ID='123',
                 GITHUB_OUTPUT='output', DAY_LIMIT='30000', DATA_GO_KR_SERVICE_KEY='test')), \
                 patch.object(day, 'initial', return_value=dict(
-                    coverage='2026-12-31T06:30:00Z', samples=[], rows={}, baseRegressions=regressed,
+                    coverage='2026-12-31T17:00:00Z', samples=[], rows={}, baseRegressions=regressed,
                     baseConflicts=conflicts, run='123', sha='abc', generation='base')), \
-                patch.object(day.time, 'time', return_value=1798698600), patch.object(day, 'sample', observe), redirect_stdout(io.StringIO()):
+                patch.object(day.time, 'time', return_value=1798736400), patch.object(day, 'sample', observe), redirect_stdout(io.StringIO()):
             old = os.getcwd()
             try:
                 os.chdir(tmp)
@@ -62,7 +62,7 @@ class Rotation(TestCase):
                 os.chdir(old)
 
     def test_stale_baseline(self):
-        coverage = '2026-12-31T06:30:00Z'
+        coverage = '2026-12-31T17:00:00Z'
         start = datetime.fromisoformat(coverage.replace('Z', '+00:00')).timestamp()
         day.check_start(coverage, start+240)
         for offset in [-1, 241, 489]:
@@ -137,9 +137,9 @@ class Rotation(TestCase):
                                       status_page_size=9999, network_retry_timeout=10,
                                       sleeper=lambda _: None, opener=Mock(side_effect=[
                                           URLError(_StatusConnectTimeout()), URLError(second)]))
-            ctx = dict(anchor=1798698600, coverage='2026-12-31T06:29:00Z')
+            ctx = dict(anchor=1798736400, coverage='2026-12-31T16:59:00Z')
             with patch.object(day.time, 'time', return_value=ctx['anchor']), patch.object(
-                    day, 'utcnow', return_value=datetime.fromisoformat('2026-12-31T06:30:00+00:00')):
+                    day, 'utcnow', return_value=datetime.fromisoformat('2026-12-31T17:00:00+00:00')):
                 item = day.sample(ctx, 0, client, Path('.'))
             self.assertEqual(item['error'], 'NETWORK_ERROR')
             self.assertEqual(bool(item.get('connectExhausted')), expected)
