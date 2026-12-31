@@ -84,6 +84,7 @@ def main() -> int:
         collector = implementation(
             OpenDataClient(service_key, budget=budget, page_size=arguments.page_size,
                            inventory_workers=arguments.inventory_workers, network_retry_timeout=60,
+                           fast_connect_retry=arguments.mode == "auto",
                            status_page_size=7500 if os.environ.get("EV_COMPARE_INPUT") == "true" else None),
             output_dir=arguments.output, state_dir=arguments.state_dir,
             period=arguments.period,

@@ -151,11 +151,13 @@ class CollectionRecovery(unittest.TestCase):
 
 class StatusConnectionTests(unittest.TestCase):
     def test_connection_timeout_does_not_shorten_response_wait(self):
-        from server.client import _StatusConnection
+        from server.client import _StatusConnection, _RetryStatusConnection
         from unittest.mock import patch
 
-        for read_timeout, connect_timeout in ((30, 8), (20, 8), (4, 4)):
-            conn = _StatusConnection("example.invalid", timeout=read_timeout)
+        for cls, read_timeout, connect_timeout in ((_StatusConnection, 30, 8), (_StatusConnection, 20, 8),
+                                                   (_StatusConnection, 4, 4), (_RetryStatusConnection, 30, 4),
+                                                   (_RetryStatusConnection, 20, 4)):
+            conn = cls("example.invalid", timeout=read_timeout)
             sock = Mock()
 
             def connect():
@@ -204,6 +206,38 @@ class StatusConnectionTests(unittest.TestCase):
             self.assertNotIn("test-private", log.getvalue())
             self.assertNotIn("serviceKey", log.getvalue())
             self.assertEqual(log.getvalue().count("stage connect"), 3)
+
+    def test_auto_delta_shortens_only_consecutive_setup_retries(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        for inventory, mixed, expected in ((False, False, [8, 4, 4]),
+                                           (True, False, [8, 8, 8]),
+                                           (False, True, [8, 4, 8])):
+            client = OpenDataClient("offline", status_page_size=7500, network_retry_timeout=60,
+                                    fast_connect_retry=True, sleeper=lambda _: None)
+            if inventory:
+                client.budget.consume("getChargerInfo")
+            limits = []
+            def offline(conn):
+                limits.append(conn.timeout)
+                if mixed and len(limits) == 2:
+                    raise ConnectionResetError()
+                raise TimeoutError()
+            log = io.StringIO()
+            with patch.dict(os.environ, {"EV_COMPARE_INPUT": "true"}, clear=True), \
+                    patch("server.client.API_BASE", "https://example.invalid"), \
+                    patch("http.client.HTTPSConnection.connect", offline), redirect_stdout(log):
+                with self.assertRaises(CollectionError) as exc:
+                    client._page("getChargerStatus", 1, {"period": 7})
+            self.assertEqual(exc.exception.code, "NETWORK_ERROR")
+            self.assertEqual(limits, expected)
+            self.assertEqual(log.getvalue().count("seconds 4 timeout stage connect"),
+                             0 if inventory or mixed else 2)
+            self.assertEqual(client.connect_timeouts, [1, 3] if mixed else [1, 2, 3])
+            self.assertEqual((client.budget.used, client.budget.retries), (3+inventory, 2))
 
     def test_parallel_inventory_bounds_late_page_connect_and_preserves_reads(self):
         import io

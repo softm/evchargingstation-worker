@@ -60,3 +60,32 @@ class ConnectDeadlineTests(unittest.TestCase):
                 if not other:
                     self.assertIn('inputs[network_retry]=true', api.call_args.args)
                     self.assertIn('inputs[collection_mode]=auto', api.call_args.args)
+
+    def test_first_exhaustion_handoff_and_following_windows(self):
+        base = '2026-12-31T22:04:48Z'
+        epoch = int(datetime.fromisoformat(base).timestamp())
+        def when(age):
+            return datetime.fromtimestamp(epoch + age, datetime.fromisoformat(base).tzinfo).isoformat()
+
+        # #1134 lost 23 seconds before dispatch. A saved first failure may
+        # yield immediately. Network retries still use the bounded windows.
+        for coverage, exhausted, age, expected in (
+                (base, True, 337, 349), (base, False, 337, 372),
+                (None, True, 337, 372), ('bad', True, 337, 372),
+                (base[:-1], True, 337, 372), (base, True, 299, 334),
+                (base, True, 540, 575)):
+            self.assertEqual(retry_due(epoch+age+12, when(age), False, coverage,
+                                       connect_exhausted=exhausted)-epoch-25, expected)
+        # Replay #1134 through #1136 with 8 seconds saved per runner.
+        for failed, ready, prior, dispatch in [(329,341,False,341), (402,454,True,465),
+                                                (523,540,True,540)]:
+            self.assertEqual(retry_due(epoch+ready, when(failed), prior, base,
+                                       connect_exhausted=True)-epoch-25, dispatch)
+        api = Mock(side_effect=[b'{"state":"active"}',
+                   b'{"workflow_runs":[{"id":17,"status":"in_progress"},{"id":18,"status":"queued"}]}'])
+        sleep = Mock()
+        self.assertEqual(successor('', 17, now=lambda: epoch+349, sleep=sleep, api=api,
+                                   retry=True, failed_at=when(337), retry_coverage=base,
+                                   connect_exhausted=True), 'another run pending')
+        sleep.assert_not_called()
+        self.assertEqual(api.call_count, 2)
