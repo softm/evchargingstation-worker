@@ -19,7 +19,7 @@ class HistoryTest(TestCase):
         self.ctx = dict(rows={record_key(self.item):self.item}, history=[])
         self.observe(287, '3')
 
-    def observe(self, slot, code, stamp=None, bridge=None, ok=True, page_second=1, bridge_stamp=None):
+    def observe(self, slot, code, stamp=None, bridge=None, ok=True, page_second=1, bridge_stamp=None, **metrics):
         audit = Observation(self.ctx['history'], slot)
         for source, state in [('primary', code), ('recovery', bridge)]:
             if state is None:
@@ -32,7 +32,8 @@ class HistoryTest(TestCase):
                 values[0]['_observedAt'] = iso(instant+timedelta(seconds=page_second))
             batch = Batch(values, instant, instant+timedelta(seconds=3), len(values), 1)
             check_batch(self.folder,self.ctx['rows'],batch,iso(instant-timedelta(minutes=1)),audit,source)
-        audit.finish(dict(ok=ok, error=None if ok else 'NETWORK_ERROR'))
+        audit.finish(dict(ok=ok, error=None if ok else 'NETWORK_ERROR', **metrics))
+        return audit
 
     def test_handoff_and_whitelist(self):
         digest = save(self.folder,'checkpoint.gz',self.ctx)
@@ -154,3 +155,35 @@ class HistoryTest(TestCase):
             self.observe(slot,'3')
         event, = self.ctx['history']
         self.assertEqual(event['verdict'], 'insufficient')
+
+    def test_replayed_inputs_cannot_certify_origin_or_any_followup(self):
+        for metrics, issue in [
+                (dict(discarded=['INCOMPLETE_PAGE']), 'primary.discarded'),
+                (dict(recovery=dict(discarded=['MOVING_TOTAL'])), 'recovery.discarded'),
+                (dict(retries=1), 'retry'),
+                (dict(requests=[dict(kind='reset')]), 'request_error'),
+                (dict(partial=dict(compared=1)), 'primary.partial')]:
+            for slot in range(287,291):
+                with self.subTest(slot=slot, issue=issue):
+                    self.ctx = dict(rows={record_key(self.item): self.item}, history=[])
+                    for i in range(287,291):
+                        self.observe(i, '3', **(metrics if i == slot else {}))
+                        if i == 288:
+                            self.ctx = read(self.folder, save(self.folder,'checkpoint.gz',self.ctx))
+                    event, = self.ctx['history']
+                    self.assertEqual(event['verdict'], 'insufficient')
+                    if slot == 287:
+                        self.assertFalse(event['originOK'])
+                        self.assertEqual(event['originIssues'], [issue])
+                    else:
+                        check = event['checks'][slot-288]
+                        self.assertEqual(check['result'], 'unverified_input')
+                        self.assertEqual(check['issues'], [issue])
+                        self.assertEqual(check['observations'][0]['status'], '3')
+
+    def test_retry_keeps_reversal_and_anonymous_check_counts(self):
+        audit = self.observe(288, '2', retries=1)
+        self.assertEqual(counts(self.ctx['history']), {'conflict':1,'pending':1})
+        self.assertEqual(audit.check_counts(), {'conflict':1})
+        audit = self.observe(289, '2', discarded=['MOVING_TOTAL'])
+        self.assertEqual(audit.check_counts(), {'conflict':1, 'unverified_input':1})

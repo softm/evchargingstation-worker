@@ -23,7 +23,7 @@ class BaseConflicts(TestCase):
         self.rows = {self.key: checkpoint_row(self.row)}
         self.baseline = base_conflicts({self.key: self.row, 'other': {}})
 
-    def observe(self, slot, data=None, source='primary', ok=True, page=1):
+    def observe(self, slot, data=None, source='primary', ok=True, page=1, **metrics):
         start = self.now + timedelta(minutes=slot)
         audit = Observation([], slot, self.baseline)
         items = []
@@ -37,7 +37,7 @@ class BaseConflicts(TestCase):
             items.append(item)
         batch = Batch(items, start, start+timedelta(seconds=3), len(items), 1)
         check_batch(self.folder, self.rows, batch, iso(start-timedelta(seconds=30)), audit, source)
-        audit.finish(dict(ok=ok))
+        audit.finish(dict(ok=ok, **metrics))
         return audit.history
 
     def test_same_stamp_cannot_release_and_handoff_does_not_lose_hold(self):
@@ -77,3 +77,9 @@ class BaseConflicts(TestCase):
         self.observe(1, dict(stat='2'))
         self.assertIn('unknown_prior', self.baseline[self.key]['evidence'])
         self.assertEqual(base_counts(self.baseline)['reversal'], 0)
+
+    def test_replayed_newer_is_not_clean_but_reversal_remains_visible(self):
+        self.observe(1, dict(stat='2'), retries=1)
+        self.observe(2, dict(statUpdDt='20261231160001'), discarded=['INCOMPLETE_PAGE'])
+        self.assertEqual(base_counts(self.baseline), dict(unseen=0, laterPrimary=0, reversal=1))
+        self.assertEqual(self.baseline[self.key]['evidence']['unverified_input']['count'], 1)
