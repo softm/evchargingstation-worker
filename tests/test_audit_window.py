@@ -265,3 +265,34 @@ class AuditWindow(TestCase):
                 self.assertEqual(len(case.page_resets(**options)), 5)
                 self.assertNotIn('recovery', case.result)
                 self.assertEqual(case.ctx['coverage'], case.prior)
+
+    def test_adjacent_header_resets_and_drift_keep_both_failed_observations(self):
+        # Audit #6, slots 205 and 206. Retain the first recovery checkpoint,
+        # not the old pre-reset one, for the following minute's short read.
+        self.page_resets()
+        first = self.result
+        now = self.origin + timedelta(minutes=3)
+        from server.client import CallBudget
+        client = Mock()
+        client.budget = CallBudget(6, 6)
+        def feed(operation, *, period):
+            client.budget.consume(operation)
+            if period == 6:
+                client.budget.consume(operation)
+                raise CollectionError('MOVING_TOTAL', 'drift')
+            self.assertEqual(period, 2)
+            start = now+timedelta(seconds=27)
+            return Batch([self.other], start, start+timedelta(seconds=2), 1, 1)
+        client.fetch_all.side_effect = feed
+        audit = Observation(self.history, 290)
+        second = dict(slot=290, ok=False)
+        with patch('scripts.minute_day.utcnow', return_value=now), self.assertRaises(CollectionError) as exc:
+            collect_slot(self.ctx, client, self.folder, time.time()+60, second, audit)
+        second.update(error=exc.exception.code, calls=client.budget.used)
+        audit.finish(second)
+        self.assertEqual([s['calls'] for s in (first, second)], [6,5])
+        self.assertEqual([s['error'] for s in (first, second)], ['NETWORK_ERROR','MOVING_TOTAL'])
+        self.assertEqual([s['recovery']['different'] for s in (first, second)], [0,0])
+        self.assertEqual(self.ctx['coverage'], iso(now+timedelta(seconds=27)))
+        self.assertEqual([x['result'] for x in self.history[0]['checks']], ['confirmed','failed','failed'])
+        self.assertEqual(self.history[0]['verdict'], 'insufficient')
