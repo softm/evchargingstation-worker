@@ -6,7 +6,7 @@ from scripts.collect import export_status_checkpoint
 from scripts.next_collection import successor
 
 class SuccessorTests(unittest.TestCase):
-    def exercise(self,age=150,other=None,active=True,retry=False,prior_failure=False,failed_at=None,retry_coverage=None,recovery_seconds=None):
+    def exercise(self,age=150,other=None,active=True,retry=False,prior_failure=False,failed_at=None,retry_coverage=None,recovery_seconds=None,connect_exhausted=False):
         calls=[]
         waiting=[]
         def api(route,*args):
@@ -17,7 +17,7 @@ class SuccessorTests(unittest.TestCase):
             return json.dumps({'workflow_runs':runs})
         result=successor('2026-01-01T00:00:00Z',42,lambda:1767225600+age,waiting.append,api,
                          retry=retry,prior_failure=prior_failure,failed_at=failed_at,retry_coverage=retry_coverage,
-                         recovery_seconds=recovery_seconds)
+                         recovery_seconds=recovery_seconds, connect_exhausted=connect_exhausted)
         return result,calls,waiting
     def test_single_dispatch_anchored_to_coverage(self):
         status,calls,wait=self.exercise()
@@ -205,6 +205,40 @@ class SuccessorTests(unittest.TestCase):
                     failed_at='2026-01-01T'+stamp+'Z'))[2], [delay])
         # A full-only failure cannot inherit this credit.
         self.assertEqual(self.exercise(**dict(options, retry_coverage=''))[2], [275])
+
+    def test_last_delta_connect_outage_crosses_expiry_during_setup(self):
+        # #1004: 20:26:36 KST checkpoint, 20:36:24.56 failure, 20:36:51 setup.
+        opts = dict(age=615, retry=True, prior_failure=True, connect_exhausted=True,
+                    retry_coverage='2026-01-01T09:00:00+09:00',
+                    failed_at='2026-01-01T00:09:48.564207Z')
+        status, calls, waits = self.exercise(**opts)
+        self.assertEqual((status, len(calls), waits), ('requested', 1, [60]))
+        self.assertIn('inputs[due_epoch]=1767226300', calls[0])
+        self.assertIn('inputs[collection_mode]=auto', calls[0])
+        self.assertIn('inputs[network_retry]=true', calls[0])
+        self.assertEqual(self.exercise(other='pending', **opts), ('another run pending', [], [60]))
+        self.assertFalse(self.exercise(active=False, **opts)[1])
+        for change in (dict(connect_exhausted=False), dict(retry_coverage=''),
+                       dict(failed_at='2026-01-01T00:10:00Z'),
+                       dict(failed_at='2026-01-01T00:08:59Z'), dict(age=649)):
+            with self.subTest(change=change):
+                self.assertEqual(self.exercise(**dict(opts, **change))[2], [275])
+        self.assertEqual(self.exercise(**dict(opts, age=600))[2], [60])
+
+    def test_only_three_first_page_connect_timeouts_mark_the_handoff(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'manifest.json').write_text(json.dumps({'statusCoverageAt':'2026-01-01T00:00:00Z'}))
+            dest = root/'out'
+            for calls, timeouts, expected in [
+                    ({'getChargerStatus':3}, [1,2,3], True),
+                    ({'getChargerStatus':3}, [1,2], False),
+                    ({'getChargerStatus':4}, [1,2,3], False),
+                    ({'getChargerStatus':3, 'getChargerInfo':1}, [1,2,3], False),
+                    ({'getChargerInfo':3}, [1,2,3], False)]:
+                dest.write_text('')
+                export_status_checkpoint(root, calls, dest, timeouts)
+                self.assertEqual('connect_exhausted=true' in dest.read_text().splitlines(), expected)
 
 class DispatchRecoveryTests(unittest.TestCase):
     def simulate(self, other=None, disabled=False, moved=False, second_error=False, unknown=False):

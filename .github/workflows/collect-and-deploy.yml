@@ -45,6 +45,7 @@ jobs:
       retry: ${{ steps.transient.outputs.retry }}
       inventory_retry: ${{ steps.transient.outputs.inventory_retry }}
       failed_at: ${{ steps.transient.outputs.failed_at }}
+      connect_exhausted: ${{ steps.collect.outputs.connect_exhausted }}
       retry_coverage: ${{ steps.collect.outputs.retry_coverage }}
       recovery_seconds: ${{ steps.collect.outputs.recovery_seconds }}
       primary_calls: ${{ steps.primary.outputs.calls }}
@@ -448,6 +449,7 @@ jobs:
           RETRY_MINUTE_FIVE: ${{ inputs.network_retry != true && ((github.event_name == 'workflow_dispatch' && inputs.minute_five == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[ev-cadence]') && contains(github.event.head_commit.message, '[minute-five]'))) }}
           NETWORK_RETRY: ${{ needs.build.outputs.retry }}
           FAILED_AT: ${{ needs.build.outputs.failed_at }}
+          CONNECT_EXHAUSTED: ${{ needs.build.outputs.connect_exhausted }}
           RETRY_COVERAGE: ${{ needs.build.outputs.retry_coverage }}
           RECOVERY_SECONDS: ${{ needs.build.outputs.recovery_seconds }}
           # Back off a full period for inventory drift, then mark the receiver as a retry.
