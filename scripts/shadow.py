@@ -1,4 +1,5 @@
 """Capture only the status fields of a successful batch on the ephemeral runner."""
+import json
 from pathlib import Path
 from server.client import atomic_json,iso
 from server.collector import Collector,record_key,text,timestamp
@@ -18,6 +19,28 @@ def comparison(old, updated, batch):
                  for row in batch.items]
     }
 
+def conflict_counts(old, updated, batch):
+    """Reconcile holds across one delta only. Never expose identities or values."""
+    prior = {k: r['_statusConflict'] for k, r in old['rows'].items() if r.get('_statusConflict')}
+    incoming = {record_key(row) for row in batch.items}
+    # Only incoming keys can acquire a new hold in Collector._delta.
+    counts = dict(before=len(prior), added=0, cleared=0, renewed=0, absent=0, observed=0)
+    for key in prior.keys() | incoming:
+        hold = updated['rows'][key].get('_statusConflict')
+        if key not in prior:
+            counts['added'] += int(bool(hold))
+        elif not hold:
+            counts['cleared'] += 1
+        elif hold != prior[key]:
+            counts['renewed'] += 1
+        elif key in incoming:
+            counts['observed'] += 1
+        else:
+            counts['absent'] += 1
+    counts['after'] = counts['before'] - counts['cleared'] + counts['added']
+    return counts
+
+
 class ComparisonCollector(Collector):
     def _delta(self, old):
         state,batch=super()._delta(old)
@@ -26,4 +49,12 @@ class ComparisonCollector(Collector):
         except (OSError,ValueError,TypeError,KeyError):
             # Never make the current public collector depend on the trial reader.
             pass
+        try:
+            counts = conflict_counts(old, state, batch)
+            if counts['before'] or counts['after']:
+                print('EV delta conflict counts', json.dumps(counts), flush=True)
+        except OSError:
+            pass
+        except (KeyError, TypeError, ValueError):
+            print('EV delta conflict counts unavailable', flush=True)
         return state,batch
