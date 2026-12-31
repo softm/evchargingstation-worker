@@ -74,6 +74,37 @@ class Verification(TestCase):
                     self.assertEqual(report['sourceRegressions'][source], 1)
                     self.assertEqual(sum(report['sourceRegressions'].values()), 1)
 
+    def test_undated_snapshot_cannot_certify_a_historical_code_change(self):
+        from scripts.minute_day import checkpoint_row
+        t = datetime(2026, 12, 31, 7, tzinfo=timezone.utc)
+        anchor = t.timestamp() - 288*60
+        samples = [dict(slot=i, ok=True, calls=1, start=anchor+i*60, rows=1,
+                        compared=1, different=0) for i in range(LAST+1)]
+        item = dict(statId='A', chgerId='01', statUpdDt='20261231155958', stat='3', busiId='AA')
+        with TemporaryDirectory() as folder:
+            for code, observed, expected in (
+                    ('9', '2026-12-31T15:59:59+09:00', 1),
+                    ('9', None, 1), ('9', 'invalid', 1),
+                    ('3', '2026-12-31T06:59:59Z', 0),
+                    ('9', '2026-12-31T06:59:58Z', 0),
+                    ('9', '2026-12-31T06:59:57Z', 0)):
+                old = dict(statUpdDt='', stat=code, busiId='AA', _observedAt=observed)
+                result = check_batch(Path(folder), {'A\x1f01': checkpoint_row(old)},
+                                     Batch([item], t, t+timedelta(seconds=1), 1, 1),
+                                     iso(t-timedelta(seconds=60)))
+                self.assertEqual((result['different'], result['sourceRegressions'],
+                                  result['corrections']), (0, 0, 0))
+                for source in ('primary', 'recovery'):
+                    for metrics in (result, {'partial': result}):
+                        day = samples.copy()
+                        update = metrics if source == 'primary' else {'recovery': metrics}
+                        day[288] = dict(day[288], **update)
+                        report = summary(day, anchor)
+                        self.assertEqual(report['passed'], not expected)
+                        self.assertEqual(report['invalid'], [288] if expected else [])
+                        self.assertEqual(report['undatedConflicts'][source], expected)
+                        self.assertEqual(sum(report['undatedConflicts'].values()), expected)
+
     def test_new_inventory_fetched_after_status_is_not_a_prior_observation(self):
         from scripts.minute_day import ingest
         from unittest.mock import Mock
