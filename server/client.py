@@ -329,14 +329,28 @@ class _InventoryAborted(Exception):
 
 class _InventoryGate:
     """Drain concurrent pages before a last retry, without adding calls."""
-    def __init__(self):
+    def __init__(self, workers):
         self.condition = Condition()
         self.active = self.waiting = 0
         self.exclusive = False
+        self.limit = workers
+        self.reset_pages = set()
+
+    def header_reset(self, page):
+        # #976 and #982 saw resets across multiple inventory pages before
+        # exhausting a late page. Drain naturally, never cancel accepted work.
+        with self.condition:
+            if self.limit <= 2:
+                return
+            self.reset_pages.add(page)
+            if len(self.reset_pages) >= 2:
+                self.limit = 2
+                print('EV inventory parallelism reduced to 2 after header resets', flush=True)
 
     def enter(self):
         with self.condition:
-            self.condition.wait_for(lambda: not self.waiting and not self.exclusive)
+            self.condition.wait_for(lambda: not self.waiting and not self.exclusive
+                                    and self.active < self.limit)
             self.active += 1
 
     def isolate(self):
@@ -487,6 +501,8 @@ class OpenDataClient:
                 if (stage == "request" and isinstance(reason, ConnectionResetError)
                         and getattr(reason, "ev_stage", None) == "headers"):
                     header_resets += 1
+                    if inventory_probe and self._inventory_gate is not None:
+                        self._inventory_gate.header_reset(page_no)
                 if operation == "getChargerStatus" and page_no == 1 and setup_timeout:
                     self.connect_timeouts.append(attempt+1)
                 # Never include a raw exception, URL, credentials or response body.
@@ -563,7 +579,7 @@ class OpenDataClient:
         # Keep the signal local to this batch, including for client subclasses.
         worker = copy(self)
         failed = worker._inventory_abort = Event()
-        gate = worker._inventory_gate = _InventoryGate()
+        gate = worker._inventory_gate = _InventoryGate(self.inventory_workers)
 
         def read(number: int) -> list[dict[str, Any]]:
             page = worker._page("getChargerInfo", number, parameters)
