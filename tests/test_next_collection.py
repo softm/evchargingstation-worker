@@ -184,3 +184,24 @@ class SuccessorTests(unittest.TestCase):
             self.assertFalse(dest.exists())
             export_recovery_seconds({'getChargerStatus':4, 'getChargerInfo':39}, 204.99, dest)
             self.assertEqual(dest.read_text(), 'recovery_seconds=204\n')
+
+    def test_final_status_window_hands_off_to_full_recovery_once(self):
+        # #934 failed 575.85 seconds after coverage. Setup finished at +591.
+        options = dict(age=591, retry=True, prior_failure=True,
+                       retry_coverage='2026-01-01T00:00:00Z',
+                       failed_at='2026-01-01T00:09:35.851685Z')
+        status, calls, wait = self.exercise(**options)
+        self.assertEqual((status, len(calls), wait), ('requested', 1, [60]))
+        self.assertIn('inputs[due_epoch]=1767226276', calls[0])
+        self.assertIn('inputs[collection_mode]=auto', calls[0])
+        self.assertIn('inputs[network_retry]=true', calls[0])
+        self.assertEqual(self.exercise(other='pending', **options), ('another run pending', [], [60]))
+        self.assertFalse(self.exercise(active=False, **options)[1])
+        for stamp, age, delay in [('00:08:59.999999', 550, 275), ('00:09:00', 540, 60),
+                                  ('00:09:59', 599, 60), ('00:10:00', 601, 275),
+                                  ('00:09:45', 601, 275)]:
+            with self.subTest(stamp=stamp):
+                self.assertEqual(self.exercise(**dict(options, age=age,
+                    failed_at='2026-01-01T'+stamp+'Z'))[2], [delay])
+        # A full-only failure cannot inherit this credit.
+        self.assertEqual(self.exercise(**dict(options, retry_coverage=''))[2], [275])
