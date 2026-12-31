@@ -1,4 +1,4 @@
-"""Offline regression for the missing completion trigger on run 52694457224."""
+"""Offline regression for the cancelled trial on run 52919282321."""
 import json
 from pathlib import Path
 import re
@@ -15,10 +15,10 @@ class CheckpointResumeTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which('jq'), 'requires the Actions runner jq executable')
     def test_predecessor_filter(self):
         expr = re.search(r"jq -e '([^']+)'", self.workflow)[1]
-        predecessor = dict(id=52694457224, run_number=5, run_attempt=1, head_branch='main',
+        predecessor = dict(id=52919282321, run_number=6, run_attempt=1, head_branch='main',
                            path='.github/workflows/minute-day.yml',
-                           head_sha='10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2',
-                           status='completed', conclusion='failure')
+                           head_sha='1ec4e048213f8701a15d88843f36762924adb914',
+                           status='completed', conclusion='cancelled')
 
         def accepts(**changes):
             return subprocess.run(['jq', '-e', expr], text=True, capture_output=True,
@@ -26,8 +26,8 @@ class CheckpointResumeTest(unittest.TestCase):
 
         self.assertTrue(accepts())
         for field, value in dict(id=1, head_branch='other', head_sha='another',
-                                 run_number=6, run_attempt=2, path='other',
-                                 status='in_progress', conclusion='cancelled').items():
+                                 run_number=5, run_attempt=2, path='other',
+                                 status='in_progress', conclusion='failure').items():
             with self.subTest(field=field):
                 self.assertFalse(accepts(**{field: value}))
 
@@ -35,9 +35,11 @@ class CheckpointResumeTest(unittest.TestCase):
         self.assertNotIn('workflow_run:', self.workflow)
         self.assertNotIn('workflow_dispatch:', self.workflow)
         self.assertIn('branches: [main]', self.workflow)
-        for condition in ("github.run_number == '6'", "github.run_attempt == '1'",
-                          "github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab'",
-                          "startsWith(github.event.head_commit.message, '[ev-resume-52694457224]')",
+        self.assertIn('needs: p0', self.workflow)
+        self.assertIn('if: *eligible', self.workflow)
+        for condition in ("github.event.before == ", "github.run_attempt == '1'",
+                          "github.event.before == '721dae13b207b28affcfc3ba418b51555451f118'",
+                          "startsWith(github.event.head_commit.message, '[ev-probe-01]')",
                           "vars.PAUSE_EV_COLLECTION != 'true'", "vars.EV_STATUS_OWNER == 'actions'"):
             self.assertEqual(self.workflow.count(condition), 12)
         self.assertLess(self.workflow.index('gh api'), self.workflow.index('DATA_GO_KR_SERVICE_KEY'))
