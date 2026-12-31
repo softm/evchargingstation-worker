@@ -54,6 +54,12 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_s
             if base.tzinfo is not None:
                 covered = int(base.timestamp())
                 target = covered + 2 * PERIOD - 60
+                # A repeated status-only failure in the last minute leaves
+                # no time for another delta. Wait at least 60 seconds so
+                # auto must rebuild against this checkpoint. This window
+                # expires before the next dispatch, even on a fast runner.
+                if target <= failed <= current < covered + 2 * PERIOD:
+                    return current + 60 + LEAD
                 # Eligibility is measured when the request failed. Ledger
                 # persistence and checkout may use the remaining lead time,
                 # but must not push dispatch past its original deadline.
