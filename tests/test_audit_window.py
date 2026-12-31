@@ -127,3 +127,89 @@ class AuditWindow(TestCase):
         self.assertEqual(self.result['error'], 'MOVING_TOTAL')
         self.assertEqual(self.result['recovery']['error'], 'STATUS_GAP')
         self.assertEqual(self.ctx['coverage'], self.prior)
+
+    def inventory(self, *, error='INVALID_STATUS', age=180, replacement=None, used=2):
+        from server.client import CallBudget
+        self.observe(0)
+        now = self.origin + timedelta(minutes=1)
+        self.unknown = dict(self.row, statId='C',
+                            statUpdDt=(now+timedelta(hours=9, seconds=-age)).strftime('%Y%m%d%H%M%S'))
+        def batch(items, second):
+            start = now+timedelta(seconds=second)
+            return Batch(items, start, start+timedelta(seconds=1), len(items), 1)
+        client = Mock()
+        client.budget = CallBudget(6, 6)
+        for _ in range(used):
+            client.budget.consume()
+        info = (batch([dict(self.unknown, delYn='N', statUpdDt='')], 2)
+                if error == 'INVALID_STATUS' else CollectionError(error, error))
+        client.fetch_all.side_effect = [batch([self.other, self.unknown], 0), info,
+                                        batch(replacement or [self.other], 5)]
+        audit = Observation(self.history, 288)
+        self.result = dict(slot=288, ok=False)
+        with patch('scripts.minute_day.utcnow', return_value=now), self.assertRaises(CollectionError) as e:
+            collect_slot(self.ctx, client, self.folder, time.time()+60, self.result, audit)
+        self.assertEqual(e.exception.code, error)
+        self.result['error'] = error
+        audit.finish(self.result)
+        self.assertEqual(self.result['partial']['compared'], 1)
+        self.assertEqual(self.ctx['inventoryHistory'][0]['batchError'], error)
+        self.assertNotIn(record_key(self.unknown), self.ctx['rows'])
+        self.assertEqual(self.history[0]['checks'][0]['result'], 'failed')
+        return [(c.args[0], c.kwargs.get('period')) for c in client.fetch_all.call_args_list]
+
+    def test_only_old_unknown_can_trigger_separate_complete_read(self):
+        self.assertEqual(self.inventory(), [('getChargerStatus', 4), ('getChargerInfo', None),
+                                            ('getChargerStatus', 2)])
+        self.assertEqual(self.result['inventoryIssue'], 'missingTime')
+        self.assertEqual(self.result['recovery']['different'], 0)
+        self.assertEqual(self.ctx['coverage'], iso(self.origin+timedelta(seconds=65)))
+        self.assertFalse(self.result['ok'])
+
+    def test_inventory_reset_kept_even_after_recovery(self):
+        self.assertEqual(len(self.inventory(error='NETWORK_ERROR')), 3)
+        self.assertEqual(self.result['recovery']['reason'], 'NETWORK_ERROR')
+        self.assertEqual(self.result['recovery']['compared'], 1)
+        self.assertIsNone(self.ctx['inventoryHistory'][0]['inventory'])
+
+    def test_recent_unknown_stops_recovery(self):
+        self.assertEqual(len(self.inventory(age=120)), 2)
+        self.assertEqual(self.result['recoveryBlocked'], 'UNRESOLVED_CHARGER')
+        self.assertEqual(self.ctx['coverage'], iso(self.origin))
+
+    def test_no_extra_inventory_or_skipping_recent_row(self):
+        for replacement, code in (([dict(self.other, statId='C')], 'UNRESOLVED_CHARGER'),
+                                  ([self.row], 'STATUS_GAP'),
+                                  ([dict(self.other, stat='2')], 'STATUS_MISMATCH'),
+                                  ([dict(self.other, busiId='XY')], 'ID_COLLISION')):
+            with self.subTest(code=code):
+                case = AuditWindow()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                self.assertEqual(len(case.inventory(replacement=replacement)), 3)
+                self.assertEqual(case.result['recovery']['error'], code)
+                self.assertEqual(case.ctx['coverage'], iso(case.origin))
+
+    def test_inventory_recovery_respects_six_attempt_ceiling(self):
+        self.assertEqual(len(self.inventory(used=6)), 2)
+        self.assertEqual(self.result['recoveryBlocked'], 'RUN_BUDGET_EXCEEDED')
+        self.assertEqual(self.ctx['coverage'], iso(self.origin))
+
+    def test_long_trace_keeps_raw_sample_and_safe_live_details(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from scripts.minute_day import log_sample
+        self.inventory()
+        self.result.update(calls=6, retries=1, requests=[dict(start=1, finish=2)]*50)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            log_sample(self.result)
+        sample, primary, recovery = output.getvalue().splitlines()
+        self.assertEqual(json.loads(sample.removeprefix('EV shadow sample ')), self.result)
+        for line in (primary, recovery):
+            self.assertLess(len(line), 950)
+            self.assertNotIn('requests', line)
+            self.assertNotIn('statId', line)
+        self.assertEqual(json.loads(primary.removeprefix('EV shadow detail '))['error'], 'INVALID_STATUS')
+        self.assertEqual(json.loads(recovery.removeprefix('EV shadow detail '))['different'], 0)

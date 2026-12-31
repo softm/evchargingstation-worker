@@ -251,7 +251,7 @@ def ingest(ctx, client, batch, folder, deadline, metrics, prior, audit=None, sou
     staged = {k: rows[k] for k in map(record_key, batch.items) if k in rows}
     staged.update(additions)
     metrics.update(check_batch(folder, staged, batch, prior, audit, source, additions=additions))
-    if metrics.get('reason') == 'MOVING_TOTAL':
+    if metrics.get('reason') in ('MOVING_TOTAL', 'INVALID_STATUS', 'NETWORK_ERROR'):
         require(time.time() < deadline, 'SLOT_OVERRUN')
     inventory_followup(ctx, batch, additions, source)
     rows.update(staged)
@@ -273,19 +273,26 @@ def observation_period(audit, now):
     return period
 
 
-def recover_moving_audit(ctx, client, folder, deadline, result, audit, prior):
-    # Both extended reads failed. Rescue only the required national interval
-    # inside this same slot and budget. Never substitute it for a clean audit.
-    result['discarded'].append('MOVING_TOTAL')
+def recover_extended_audit(ctx, client, folder, deadline, result, audit, prior,
+                           reason, rejected=None):
+    # Never patch an incomplete extended input. A fresh national read can
+    # protect the next checkpoint, but cannot certify the failed observation.
     now = utcnow()
     if time.time()+12 >= deadline or not 0 <= (now-prior).total_seconds() < 120:
         return
+    if rejected is not None:
+        original = project(rejected.items)
+        unknown = original.keys() - ctx['rows'].keys()
+        if not unknown or any((now-parse_iso(original[k][0])).total_seconds() <= 120
+                              for k in unknown):
+            result['recoveryBlocked'] = 'UNRESOLVED_CHARGER'
+            return
     try:
         client.budget.check_pages(1)
     except CollectionError as exc:
         result['recoveryBlocked'] = exc.code
         return
-    recovery = result['recovery'] = dict(period=2, reason='MOVING_TOTAL')
+    recovery = result['recovery'] = dict(period=2, reason=reason)
     try:
         batch = complete_feed(client, 2, deadline, recovery)
         recovery.update(rows=len(batch.items), pages=batch.pages,
@@ -293,6 +300,19 @@ def recover_moving_audit(ctx, client, folder, deadline, result, audit, prior):
         require(prior < batch.started_at <= batch.completed_at, 'CLOCK_REVERSED')
         require((batch.completed_at-prior).total_seconds() <= 120, 'STATUS_GAP')
         require(time.time() < deadline, 'SLOT_OVERRUN')
+        if rejected is not None:
+            require(batch.started_at >= rejected.completed_at, 'CLOCK_REVERSED')
+            incoming = project(batch.items)
+            # No second inventory lookup or silent loss of a recent change.
+            recovery['unknown'] = len(incoming.keys() - ctx['rows'].keys())
+            require(not recovery['unknown'], 'UNRESOLVED_CHARGER')
+            for key, (stamp, status, owner) in original.items():
+                if stamp >= ctx['coverage']:
+                    require(key in incoming, 'STATUS_GAP')
+                    updated, code, operator = incoming[key]
+                    require(operator and operator == owner, 'ID_COLLISION')
+                    require(updated > stamp or (updated == stamp and code == status),
+                            'STATUS_MISMATCH')
         ingest(ctx, client, batch, folder, deadline, recovery, ctx['coverage'], audit, 'recovery')
         result['corrections'] = recovery['corrections']
         ctx['coverage'] = iso(batch.started_at)
@@ -310,7 +330,8 @@ def collect_slot(ctx, client, folder, deadline, result, audit=None):
         batch = complete_feed(client, period, deadline, result)
     except CollectionError as exc:
         if period > 2 and exc.code == 'MOVING_TOTAL' and result.get('discarded') == ['MOVING_TOTAL']:
-            recover_moving_audit(ctx, client, folder, deadline, result, audit, prior)
+            result['discarded'].append(exc.code)
+            recover_extended_audit(ctx, client, folder, deadline, result, audit, prior, exc.code)
         raise
     result.update(batchStart=batch.started_at.timestamp(), end=batch.completed_at.timestamp(),
                   rows=len(batch.items), pages=batch.pages)
@@ -318,8 +339,16 @@ def collect_slot(ctx, client, folder, deadline, result, audit=None):
     covered = (batch.completed_at-prior).total_seconds() <= 120
     # Verify the mandatory national input before a moving multi-page bridge
     # can consume the slot budget. Partial validation never moves coverage.
-    ingest(ctx, client, batch, folder, deadline, result,
-           ctx['coverage'] if covered else iso(batch.started_at), audit)
+    try:
+        ingest(ctx, client, batch, folder, deadline, result,
+               ctx['coverage'] if covered else iso(batch.started_at), audit)
+    except CollectionError as exc:
+        if (covered and period > 2 and result.get('unresolved')
+                and (exc.code == 'NETWORK_ERROR' or
+                     (exc.code == 'INVALID_STATUS' and result.get('inventoryIssue')))):
+            recover_extended_audit(ctx, client, folder, deadline, result, audit, prior,
+                                   exc.code, batch)
+        raise
     if covered:
         ctx['coverage'] = iso(batch.started_at)
         return
@@ -374,6 +403,29 @@ def sample(ctx, slot, client, folder, audit=None):
     return result
 
 
+def log_sample(item):
+    raw = json.dumps(item)
+    print('EV shadow sample', raw, flush=True)
+    if len(raw) > 950:
+        # The live Actions view can truncate the tail of a long HTTP trace.
+        fields = ('period', 'reason', 'error', 'discarded', 'rows', 'compared', 'different',
+                  'corrections', 'unresolved', 'inventoryIssue', 'inventoryInvalid',
+                  'sourceRegressions', 'undatedConflicts')
+        def compact(metrics):
+            data = {k: metrics[k] for k in fields if k in metrics}
+            if 'partial' in metrics:
+                data['partial'] = {k: metrics['partial'][k] for k in fields if k in metrics['partial']}
+            return data
+        for source in ('primary', 'recovery'):
+            if source == 'recovery' and source not in item:
+                continue
+            detail = dict(slot=item['slot'], ok=item['ok'], calls=item['calls'],
+                          retries=item.get('retries'), source=source,
+                          blocked=item.get('recoveryBlocked'),
+                          **compact(item if source == 'primary' else item[source]))
+            print('EV shadow detail', json.dumps(detail, separators=(',', ':')), flush=True)
+
+
 def main():
     part = int(os.environ['GITHUB_JOB'][1:])
     require(0 <= part < SEGMENTS and os.environ['GITHUB_RUN_ATTEMPT']=='1', 'BAD_PART')
@@ -415,7 +467,7 @@ def main():
                     schema=1, run=ctx['run'], sha=ctx['sha'], generation=ctx['generation'],
                     lastAuditSlot=slot, counts=counts(history), events=history))
             ctx['samples'].append(item)
-            print('EV shadow sample', json.dumps(item), flush=True)
+            log_sample(item)
             streak = streak+1 if item.get('error')=='NETWORK_ERROR' else 0
             # Keep the original three-minute threshold on a working runner.
             # A scheduled handoff also changes runners. If the new runner
