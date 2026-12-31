@@ -64,7 +64,7 @@ def retry_outputs(result, prior_failure):
         pass  # Retain the original network backoff without a trusted clock.
     return outputs
 
-def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_seconds=None):
+def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_seconds=None, connect_exhausted=False):
     try:
         stamp = dt.datetime.fromisoformat(failed_at)
         if stamp.tzinfo is not None and 0 <= current - stamp.timestamp() <= PERIOD:
@@ -92,6 +92,13 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_s
                 # expires before the next dispatch, even on a fast runner.
                 if target <= failed <= current < covered + 2 * PERIOD:
                     return current + 60 + LEAD
+                # #1004: ledger save and runner setup crossed the ten-minute
+                # boundary after all three status connections timed out. Only
+                # the original last-minute failure qualifies, never a rebuild.
+                expiry = covered + 2 * PERIOD
+                if (connect_exhausted and target <= failed < expiry <= current
+                        and current - failed <= 60):
+                    return current + 60 + LEAD
                 # Eligibility is measured when the request failed. Ledger
                 # persistence and checkout may use the remaining lead time,
                 # but must not push dispatch past its original deadline.
@@ -103,9 +110,10 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_s
 
 def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False,
               prior_failure=False, failed_at=None, retry_coverage=None, minute_five=False,
-              recovery_seconds=None):
+              recovery_seconds=None, connect_exhausted=False):
     if retry:
-        due=retry_due(int(now()), failed_at, prior_failure, retry_coverage, recovery_seconds)
+        due=retry_due(int(now()), failed_at, prior_failure, retry_coverage, recovery_seconds,
+                      connect_exhausted)
     else:
         stamp=dt.datetime.fromisoformat(coverage.replace('Z','+00:00'))
         if stamp.tzinfo is None or stamp.timestamp()>now()+5:
@@ -144,4 +152,5 @@ if __name__=='__main__':
         prior_failure=os.environ.get('PRIOR_FAILURE')=='true',
         failed_at=os.environ.get('FAILED_AT'),
         retry_coverage=os.environ.get('RETRY_COVERAGE'),
+        connect_exhausted=os.environ.get('CONNECT_EXHAUSTED') == 'true',
         recovery_seconds=os.environ.get('RECOVERY_SECONDS')))

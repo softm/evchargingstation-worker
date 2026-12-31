@@ -19,7 +19,7 @@ from server.collector import Collector, empty_manifest
 from server.http_server import positive_environment
 
 
-def export_status_checkpoint(output, attempts, destination):
+def export_status_checkpoint(output, attempts, destination, connect_timeouts=None):
     """Pass the unchanged status checkpoint only for a status-only failure."""
     if not destination or set(attempts) != {"getChargerStatus"}:
         return
@@ -29,6 +29,8 @@ def export_status_checkpoint(output, attempts, destination):
         if stamp.tzinfo is not None:
             with open(destination, "a", encoding="utf-8") as stream:
                 print("retry_coverage=" + stamp.isoformat(), file=stream)
+                if attempts["getChargerStatus"] == 3 and connect_timeouts == [1, 2, 3]:
+                    print("connect_exhausted=true", file=stream)
     except (OSError, ValueError, TypeError, KeyError):
         # Missing checkpoint retains the ordinary backoff and original error.
         return
@@ -96,7 +98,8 @@ def main() -> int:
         except CollectionError as error:
             if error.code == "NETWORK_ERROR" and arguments.mode == "auto":
                 destination = os.environ.get("GITHUB_OUTPUT")
-                export_status_checkpoint(arguments.output, budget.attempts, destination)
+                export_status_checkpoint(arguments.output, budget.attempts, destination,
+                                         collector.client.connect_timeouts)
                 export_recovery_seconds(budget.attempts, time.monotonic() - started, destination)
             raise
         finally:
