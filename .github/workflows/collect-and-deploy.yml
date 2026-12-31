@@ -39,6 +39,8 @@ jobs:
   build:
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
+      pages_upload: ${{ steps.pages_upload.outcome }}
+      ledger_saved: ${{ steps.saved.outcome }}
       receipt: ${{ steps.receipt.outcome }}
       coverage: ${{ steps.clock.outputs.coverage }}
       stale_until: ${{ steps.clock.outputs.stale_until }}
@@ -245,12 +247,6 @@ jobs:
             data/district-groups.json
             data/station-groups.json.gz
             data/station-groups.meta.json
-      - uses: actions/upload-pages-artifact@v5.0.0
-        if: steps.mode.outputs.mode != 'idle'
-        with:
-          name: ev-data-${{ github.run_attempt }}
-          path: .pages
-          retention-days: 1
       - name: Record the local coverage used by this run
         id: clock
         if: success() && vars.EV_COLLECTION_HANDOFF != '' && vars.PAUSE_EV_COLLECTION != 'true' && (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
@@ -270,6 +266,14 @@ jobs:
                   if covered.tzinfo is not None:
                       print('stale_until='+str((int(covered.timestamp())+PERIOD-LEAD-15)*1000))
           PYTHON
+      - uses: actions/upload-pages-artifact@v5.0.0
+        id: pages_upload
+        timeout-minutes: 2
+        if: steps.mode.outputs.mode != 'idle'
+        with:
+          name: ev-data-${{ github.run_attempt }}
+          path: .pages
+          retention-days: 1
       - name: Check transport and inventory recovery after saving the ledger
         id: transient
         if: failure() && steps.collect.outcome == 'failure' && steps.mode.outputs.mode == 'auto' && steps.attempt.outcome == 'success' && steps.saved.outcome == 'success'
@@ -425,13 +429,18 @@ jobs:
   next-collection:
     needs: [build, deploy]
     # A stale public manifest still fails verification and blocks the receipt.
-    # Only an older first manifest may continue at the normal coverage checkpoint.
+    # An upload failure after saving and validating an auto collection may
+    # keep the normal five-minute slot. It never confirms a publication.
     if: >-
       always() && !cancelled() && github.repository == 'softm/evchargingstation-worker' &&
       github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
       ((needs.build.outputs.coverage != '' && needs.build.result == 'success' && (needs.deploy.result == 'success' ||
         (needs.deploy.result == 'failure' && needs.deploy.outputs.stale_pages == 'true' && needs.build.outputs.receipt == 'success') ||
         (needs.deploy.result == 'skipped' && needs.build.outputs.mode == 'idle'))) ||
+        (needs.build.result == 'failure' && needs.deploy.result == 'skipped' &&
+         needs.build.outputs.pages_upload == 'failure' && needs.build.outputs.mode == 'auto' &&
+         needs.build.outputs.ledger_saved == 'success' && needs.build.outputs.receipt == 'success' &&
+         needs.build.outputs.coverage != '') ||
         (needs.build.result == 'failure' && needs.build.outputs.retry == 'true')) &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
