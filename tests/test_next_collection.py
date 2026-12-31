@@ -6,7 +6,7 @@ from scripts.collect import export_status_checkpoint
 from scripts.next_collection import successor
 
 class SuccessorTests(unittest.TestCase):
-    def exercise(self,age=150,other=None,active=True,retry=False,prior_failure=False,failed_at=None,retry_coverage=None):
+    def exercise(self,age=150,other=None,active=True,retry=False,prior_failure=False,failed_at=None,retry_coverage=None,recovery_seconds=None):
         calls=[]
         waiting=[]
         def api(route,*args):
@@ -16,7 +16,8 @@ class SuccessorTests(unittest.TestCase):
             if other: runs.append(dict(id=43,status=other))
             return json.dumps({'workflow_runs':runs})
         result=successor('2026-01-01T00:00:00Z',42,lambda:1767225600+age,waiting.append,api,
-                         retry=retry,prior_failure=prior_failure,failed_at=failed_at,retry_coverage=retry_coverage)
+                         retry=retry,prior_failure=prior_failure,failed_at=failed_at,retry_coverage=retry_coverage,
+                         recovery_seconds=recovery_seconds)
         return result,calls,waiting
     def test_single_dispatch_anchored_to_coverage(self):
         status,calls,wait=self.exercise()
@@ -147,3 +148,39 @@ class SuccessorTests(unittest.TestCase):
         self.assertEqual((status,len(calls),wait),('requested',1,[]))
     def test_clock_skew(self):
         with self.assertRaises(ValueError): self.exercise(-30)
+
+    def test_long_mixed_recovery_credits_elapsed_time_once(self):
+        # #921: status at 14:08:34, failure 14:11:58, successor setup 14:12:16.
+        opts = dict(age=736, retry=True, prior_failure=True,
+                    failed_at='2026-01-01T00:11:58Z', recovery_seconds='204')
+        status, calls, wait = self.exercise(**opts)
+        self.assertEqual((status, len(calls), wait), ('requested', 1, [96]))
+        self.assertIn('inputs[network_retry]=true', calls[0])
+        self.assertIn('inputs[collection_mode]=auto', calls[0])
+        self.assertNotIn('inputs[minute_five]=true', calls[0])
+        self.assertEqual(self.exercise(other='queued', **opts), ('another run pending', [], [96]))
+        self.assertFalse(self.exercise(active=False, **opts)[1])
+        # The next full-only failure must not inherit the previous credit.
+        self.assertEqual(self.exercise(**dict(opts, recovery_seconds=''))[2], [275])
+        self.assertEqual(self.exercise(**dict(opts, recovery_seconds='344'))[2], [60])
+
+    def test_recovery_credit_requires_valid_retry_context(self):
+        opts = dict(age=150, retry=True, prior_failure=True, failed_at='2026-01-01T00:02:14Z')
+        for bad in ('', None, '-2', '180.5', '120\n', '005', 'garbage', '1'*10000, '10'):
+            self.assertEqual(self.exercise(**opts, recovery_seconds=bad)[2], [275])
+        opts.update(recovery_seconds='240')
+        for stamp in (None, 'bad', '2026-01-01T00:03:00Z', '2026-01-01T00:02:14'):
+            self.assertEqual(self.exercise(**dict(opts, failed_at=stamp))[2], [275])
+        self.assertEqual(self.exercise(**dict(opts, prior_failure=False))[2], [19])
+        self.assertEqual(self.exercise(**dict(opts, retry=False))[2], [125])
+
+    def test_only_status_then_inventory_exports_elapsed_time(self):
+        from scripts.collect import export_recovery_seconds
+        with TemporaryDirectory() as directory:
+            dest = Path(directory) / 'out'
+            for attempts in ({}, {'getChargerInfo':39}, {'getChargerStatus':4},
+                             {'getChargerInfo':39, 'getChargerStatus':4}):
+                export_recovery_seconds(attempts, 204.99, dest)
+            self.assertFalse(dest.exists())
+            export_recovery_seconds({'getChargerStatus':4, 'getChargerInfo':39}, 204.99, dest)
+            self.assertEqual(dest.read_text(), 'recovery_seconds=204\n')

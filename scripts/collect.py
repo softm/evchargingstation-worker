@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -31,6 +32,19 @@ def export_status_checkpoint(output, attempts, destination):
     except (OSError, ValueError, TypeError, KeyError):
         # Missing checkpoint retains the ordinary backoff and original error.
         return
+
+
+def export_recovery_seconds(attempts, elapsed, destination):
+    """Only a delta followed by a failed national rebuild earns a one-run credit."""
+    # CallBudget records operations in first-request order. A subsequent
+    # full-only run cannot export this output, even if it also fails.
+    if not destination or tuple(attempts) != ("getChargerStatus", "getChargerInfo"):
+        return
+    try:
+        with open(destination, "a", encoding="utf-8") as stream:
+            print(f"recovery_seconds={int(elapsed)}", file=stream)
+    except OSError:
+        return  # Preserve the actual network failure and normal backoff.
 
 
 def main() -> int:
@@ -76,11 +90,14 @@ def main() -> int:
             inventory_refresh_seconds=positive_environment("INVENTORY_REFRESH_SECONDS", 86400),
             release_retention=positive_environment("RELEASE_RETENTION", 3),
         )
+        started = time.monotonic()
         try:
             result = collector.run(arguments.mode)
         except CollectionError as error:
             if error.code == "NETWORK_ERROR" and arguments.mode == "auto":
-                export_status_checkpoint(arguments.output, budget.attempts, os.environ.get("GITHUB_OUTPUT"))
+                destination = os.environ.get("GITHUB_OUTPUT")
+                export_status_checkpoint(arguments.output, budget.attempts, destination)
+                export_recovery_seconds(budget.attempts, time.monotonic() - started, destination)
             raise
         finally:
             # Separate HTTP retries from accepted pages and wider coverage queries.
