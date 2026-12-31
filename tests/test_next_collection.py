@@ -205,3 +205,68 @@ class SuccessorTests(unittest.TestCase):
                     failed_at='2026-01-01T'+stamp+'Z'))[2], [delay])
         # A full-only failure cannot inherit this credit.
         self.assertEqual(self.exercise(**dict(options, retry_coverage=''))[2], [275])
+
+class DispatchRecoveryTests(unittest.TestCase):
+    def simulate(self, other=None, disabled=False, moved=False, second_error=False, unknown=False):
+        import subprocess
+        from unittest.mock import patch
+        from scripts.next_collection import gh, WORKFLOW
+        self.posts, self.waits = [], []
+        self.reads = 0
+        def response(command, **kwargs):
+            route = command[2]
+            if route == WORKFLOW+'/dispatches':
+                self.posts.append(command)
+                if unknown:
+                    raise subprocess.TimeoutExpired(command, 25)
+                if len(self.posts) == 1 or second_error:
+                    raise subprocess.CalledProcessError(1, command,
+                        stderr=b'gh: Failed to run workflow dispatch (HTTP 500)\n')
+                return b''
+            if route.endswith('/commits/main'):
+                return json.dumps(dict(sha='new' if moved else 'original'))
+            if route == WORKFLOW:
+                return json.dumps(dict(state='disabled_manually' if disabled and self.posts else 'active'))
+            self.assertEqual(route, WORKFLOW+'/runs?branch=main&per_page=12')
+            self.reads += 1
+            runs = [dict(id=42, run_number=980, status='in_progress', head_sha='original'),
+                    dict(id=41, run_number=979, status='completed')]
+            if other and self.reads == 3:
+                runs.insert(0, dict(id=43, run_number=981, status=other))
+            return json.dumps(dict(workflow_runs=runs))
+        with patch('scripts.next_collection.subprocess.check_output', side_effect=response):
+            return successor('2026-12-31T09:40:47Z', 42, now=lambda:1798710220,
+                             sleep=self.waits.append, api=gh)
+
+    def test_980_rejected_dispatch_rechecks_and_preserves_checkpoint(self):
+        self.assertEqual(self.simulate(), 'requested after HTTP 500')
+        self.assertEqual(len(self.posts), 2)
+        self.assertEqual(self.posts[0], self.posts[1])
+        self.assertIn('inputs[due_epoch]=1798710347', self.posts[1])
+        self.assertEqual(self.waits, [102, 10, 15])
+        self.assertEqual(self.reads, 3)
+
+    def test_delayed_successor_schedule_or_new_revision_blocks_second_post(self):
+        for state in ('waiting', 'queued', 'pending', 'in_progress', 'completed'):
+            self.assertEqual(self.simulate(other=state), 'another run observed')
+            self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.simulate(disabled=True), 'disabled')
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.simulate(moved=True), 'superseded')
+        self.assertEqual(len(self.posts), 1)
+
+    def test_no_loop_or_retry_after_uncertain_delivery(self):
+        import subprocess
+        from scripts.next_collection import DispatchRejected, gh, WORKFLOW
+        from unittest.mock import patch
+        with self.assertRaises(DispatchRejected):
+            self.simulate(second_error=True)
+        self.assertEqual(len(self.posts), 2)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.simulate(unknown=True)
+        self.assertEqual(len(self.posts), 1)
+        for message in (b'gh: HTTP 500', b'gh: timeout', b'gh: Forbidden (HTTP 403)'):
+            with patch('scripts.next_collection.subprocess.check_output',
+                       side_effect=subprocess.CalledProcessError(1, 'gh', stderr=message)):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    gh(WORKFLOW+'/dispatches', '--method', 'POST')

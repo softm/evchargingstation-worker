@@ -10,8 +10,40 @@ LEAD = 25  # checkout/cache restore. The receiver enforces the actual 5 minute f
 REPO = 'softm/evchargingstation-worker'
 WORKFLOW = 'repos/'+REPO+'/actions/workflows/collect-and-deploy.yml'
 
+class DispatchRejected(RuntimeError):
+    """GitHub explicitly failed to start the requested workflow."""
+
+
 def gh(*args):
-    return subprocess.check_output(['gh','api',*args],timeout=25)
+    if args[:3] != (WORKFLOW+'/dispatches', '--method', 'POST'):
+        return subprocess.check_output(['gh','api',*args],timeout=25)
+    try:
+        return subprocess.check_output(['gh','api',*args],timeout=25,stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as exc:
+        if (exc.stderr or b'').strip() == b'gh: Failed to run workflow dispatch (HTTP 500)':
+            raise DispatchRejected('GitHub workflow dispatch HTTP 500') from exc
+        raise
+
+
+def dispatch_once_after_rejection(api, sleep, run_id, args):
+    # #980 published successfully, but GitHub rejected its handoff. Reconcile
+    # twice under the existing workflow lock. Never retry ambiguous delivery.
+    print('::warning::GitHub dispatch HTTP 500. Checking for a successor.', flush=True)
+    for delay in (10, 15):
+        sleep(delay)
+        if json.loads(api(WORKFLOW))['state'] != 'active':
+            return 'disabled'
+        runs = json.loads(api(WORKFLOW+'/runs?branch=main&per_page=12'))['workflow_runs']
+        current = next((r for r in runs if r['id'] == run_id), None)
+        if not current or current['status'] != 'in_progress':
+            return 'superseded'
+        if any(r['id'] != run_id and (r['status'] != 'completed'
+               or r['run_number'] >= current['run_number']) for r in runs):
+            return 'another run observed'
+        if json.loads(api('repos/'+REPO+'/commits/main'))['sha'] != current['head_sha']:
+            return 'superseded'
+    api(*args)
+    return 'requested after HTTP 500'
 
 def retry_outputs(result, prior_failure):
     """Called only after a failed auto collection and a successful ledger save."""
@@ -92,11 +124,14 @@ def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=F
         return 'another run pending'
     if not any(r['id']==run_id and r['status'] in ('in_progress','queued') for r in runs):
         return 'superseded'
-    # Never retry a POST after uncertain delivery.
-    api(WORKFLOW+'/dispatches','--method','POST','-f','ref=main',
+    args = (WORKFLOW+'/dispatches','--method','POST','-f','ref=main',
         '-f','inputs[collection_mode]=auto','-f',f'inputs[due_epoch]={due}',
         '-f','inputs[network_retry]='+str(retry).lower(),
         *(['-f', 'inputs[minute_five]=true'] if retry and minute_five else []))
+    try:
+        api(*args)
+    except DispatchRejected:
+        return dispatch_once_after_rejection(api, sleep, run_id, args)
     return 'requested'
 
 if __name__=='__main__':
