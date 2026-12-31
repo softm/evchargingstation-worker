@@ -186,7 +186,7 @@ def initial(limit):
     rows = {k: checkpoint_row(r) for k,r in base['rows'].items()
             if text(r.get('delYn')).upper() != 'Y'}
     disputed = base_conflicts(base['rows'])
-    return dict(rows=rows, coverage=base['statusCoverageAt'], generation=base['releaseId'],
+    return dict(freshStart=True, rows=rows, coverage=base['statusCoverageAt'], generation=base['releaseId'],
                 baseRegressions=sum(1 for r in base['rows'].values() if r.get('_statusRegressed')),
                 baseConflicts=len(disputed), baseConflictHistory=disputed,
                 samples=[], sha=os.environ['GITHUB_SHA'], run=os.environ['GITHUB_RUN_ID'])
@@ -336,7 +336,7 @@ def collect_slot(ctx, client, folder, deadline, result, audit=None):
     # Only initial synchronization may use one complete national feed
     # instead of a primary + a later multi-page bridge. Never infer
     # coverage from a tie follow-up or an incomplete response.
-    bootstrap = result.get('slot') == 0 and not ctx.get('samples') and not getattr(audit, 'pending', ())
+    bootstrap = ctx.get('freshStart') and result.get('slot') == 0 and ctx.get('samples') == [] and not getattr(audit, 'pending', ())
     period = window((now-prior).total_seconds()) if bootstrap else observation_period(audit, now)
     result.update(start=time.time(), period=period)
     try:

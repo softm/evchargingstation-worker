@@ -32,7 +32,7 @@ class ShortGate(TestCase):
         from unittest.mock import Mock, patch
         from scripts import minute_day as day
         now = datetime(2026,12,31,12,tzinfo=timezone.utc)
-        ctx = dict(coverage=day.iso(now-timedelta(seconds=140)), samples=[])
+        ctx = dict(freshStart=True, coverage=day.iso(now-timedelta(seconds=140)), samples=[])
         with patch.object(day,'utcnow',return_value=now), patch.object(day,'complete_feed') as get, patch.object(day,'ingest') as ingest:
             get.return_value = day.Batch([],now,now+timedelta(seconds=41),0,1)
             with self.assertRaisesRegex(day.CollectionError, 'STATUS_GAP'):
