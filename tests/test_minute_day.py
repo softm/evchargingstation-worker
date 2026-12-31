@@ -30,8 +30,9 @@ class Verification(TestCase):
         for day in ['2026-12-29','2026-12-30']:
             self.assertEqual(ceiling(30000, day) + RESERVE, 30000)
         self.assertEqual(ceiling(30000, '2026-12-31'), 30000-2*1441*6)
-        self.assertEqual(ceiling(30000, '2027-01-01'), 30000-1441*6)
-        self.assertEqual(ceiling(30000, '2027-01-02'), 30000)
+        self.assertEqual(ceiling(30000, '2027-01-01'), 30000-(1380+5)*6)
+        self.assertEqual(ceiling(30000, '2027-01-02'), 30000-182*6)
+        self.assertEqual(ceiling(30000, '2027-01-03'), 30000)
 
     def test_real_merger_and_replay(self):
         t = datetime(2026,12,29,3,tzinfo=timezone.utc)
@@ -128,7 +129,7 @@ class Verification(TestCase):
         from scripts.status_recovery import complete_feed, DRIFT
         import time
 
-        anchor = 1798698600
+        anchor = 1798736400
         def request(at):
             return dict(operation='getChargerStatus', page=1, attempt=1,
                         start=at, response=at+0.2, finish=at+0.3)
