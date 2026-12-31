@@ -1,10 +1,10 @@
 name: EV minute 24h fresh checkpoint audit
 on:
-  workflow_run:
-    workflows: ['EV minute 24h network recovery audit']
-    types: [completed]
+  push:
     branches: [main]
+    paths: ['.github/workflows/minute-day.yml']
 permissions:
+  actions: read
   contents: read
 concurrency:
   group: ev-one-day-shadow-audit-v4
@@ -13,9 +13,8 @@ jobs:
   s0:
     if: >-
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -23,6 +22,16 @@ jobs:
     outputs: &outputs
       digest: ${{ steps.observe.outputs.digest }}
     steps: &observe
+      - name: Verify the completed predecessor before any provider access
+        if: github.job == 's0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52694457224" |
+            jq -e '.id == 52694457224 and .run_number == 5 and .run_attempt == 1 and
+              .path == ".github/workflows/minute-day.yml" and .head_branch == "main" and
+              .head_sha == "10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2" and
+              .status == "completed" and .conclusion == "failure"'
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -111,9 +120,8 @@ jobs:
     if: >-
       needs.s0.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -127,9 +135,8 @@ jobs:
     if: >-
       needs.s1.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -143,9 +150,8 @@ jobs:
     if: >-
       needs.s2.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -159,9 +165,8 @@ jobs:
     if: >-
       needs.s3.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -175,9 +180,8 @@ jobs:
     if: >-
       needs.s4.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -191,9 +195,8 @@ jobs:
     if: >-
       needs.s5.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -207,9 +210,8 @@ jobs:
     if: >-
       needs.s6.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -223,9 +225,8 @@ jobs:
     if: >-
       needs.s7.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -239,9 +240,8 @@ jobs:
     if: >-
       needs.s8.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -255,9 +255,8 @@ jobs:
     if: >-
       needs.s9.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
@@ -271,9 +270,8 @@ jobs:
     if: >-
       needs.s10.outputs.digest != '' &&
       github.repository == 'softm/evchargingstation-worker' && github.run_attempt == '1' &&
-      github.event.workflow_run.id == 52694457224 && github.event.workflow_run.run_attempt == 1 &&
-      github.event.workflow_run.head_sha == '10cf6dde5f49d0ae5c2a72fc9df7801ca94d44c2' &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success') &&
+      github.run_number == '6' && github.event.before == '10b1669e2fd4aa92c2a319ec1824e68c813e7cab' &&
+      startsWith(github.event.head_commit.message, '[ev-resume-52694457224]') &&
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
