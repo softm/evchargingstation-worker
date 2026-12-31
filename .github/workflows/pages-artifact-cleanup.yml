@@ -1,5 +1,11 @@
 name: Inspect completed EV Pages artifacts
 on:
+  schedule:
+    - cron: '4,14,24,34,44,54 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pages-artifact-cleanup.yml']
   workflow_run:
     workflows: ['Collect and deploy EV data']
     types: [completed]
@@ -8,17 +14,55 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: ev-pages-artifact-cleanup-${{ github.event.workflow_run.id }}
+  group: ev-pages-artifact-cleanup-${{ github.event.workflow_run.id || github.run_id }}
   cancel-in-progress: false
 jobs:
+  select:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      runs: ${{ steps.select.outputs.runs }}
+    steps:
+      - uses: actions/github-script@v8
+        id: select
+        with:
+          script: |
+            if (context.eventName === 'workflow_run') {
+              core.setOutput('runs', JSON.stringify([context.payload.workflow_run.id]));
+              return;
+            }
+            const {data} = await github.rest.actions.listWorkflowRuns({
+              ...context.repo, workflow_id: 'collect-and-deploy.yml', branch: 'main', status: 'success', per_page: 12
+            });
+            const ids = [];
+            for (const run of data.workflow_runs) {
+              if (run.run_attempt !== 1) continue;
+              const existing = await github.rest.actions.listArtifacts({...context.repo, name:`ev-audit-${run.id}-1`, per_page:1});
+              if (existing.data.artifacts.some(a=>!a.expired)) continue;
+              const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts,
+                {...context.repo, run_id:run.id, per_page:100});
+              if (artifacts.some(a=>a.name==='ev-data-1' && !a.expired) &&
+                  artifacts.some(a=>a.name==='ev-receipt-1' && !a.expired)) ids.push(run.id);
+              if (ids.length === 6) break;
+            }
+            core.setOutput('runs', JSON.stringify(ids));
   plan:
-    if: >-
-      github.repository == 'softm/evchargingstation-worker' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+    needs: select
+    if: needs.select.outputs.runs != '[]' && github.repository == 'softm/evchargingstation-worker'
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        source: ${{ fromJSON(needs.select.outputs.runs) }}
+    env:
+      SOURCE_RUN_ID: ${{ matrix.source }}
     runs-on: ubuntu-latest
     timeout-minutes: 6
-    outputs:
-      eligible: ${{ steps.plan.outputs.eligible }}
+    permissions:
+      contents: read
+      actions: write
     steps:
       # Trusted current main code; artifact contents are data and are never executed.
       - uses: actions/checkout@v7.0.1
@@ -38,7 +82,7 @@ jobs:
         if: steps.source.outputs.pages_id != ''
         with:
           artifact-ids: ${{ steps.source.outputs.pages_id }}
-          run-id: ${{ github.event.workflow_run.id }}
+          run-id: ${{ matrix.source }}
           github-token: ${{ github.token }}
           path: .cache/audit-pages
           merge-multiple: true
@@ -49,7 +93,7 @@ jobs:
         if: steps.source.outputs.pages_id != '' && steps.source.outputs.receipt_id != ''
         with:
           artifact-ids: ${{ steps.source.outputs.receipt_id }}
-          run-id: ${{ github.event.workflow_run.id }}
+          run-id: ${{ matrix.source }}
           github-token: ${{ github.token }}
           path: .cache
           merge-multiple: true
@@ -57,9 +101,9 @@ jobs:
         if: steps.source.outputs.pages_id != ''
         env:
           SOURCE_REPOSITORY: ${{ github.repository }}
-          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
-          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
-          SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          SOURCE_RUN_ID: ${{ matrix.source }}
+          SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.source_attempt }}
           PAGES_ARTIFACT_ID: ${{ steps.source.outputs.pages_id }}
           PUBLICATION: ${{ steps.source.outputs.publication }}
           VERIFICATION: ${{ steps.source.outputs.verification }}
@@ -69,7 +113,7 @@ jobs:
         if: steps.source.outputs.pages_id != ''
         uses: actions/upload-artifact@v4
         with:
-          name: ev-audit-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          name: ev-audit-${{ matrix.source }}-${{ steps.source.outputs.source_attempt }}
           path: publication-audit/
           if-no-files-found: error
           retention-days: 7
@@ -80,26 +124,10 @@ jobs:
           script: |
             const {run} = await import('${{ github.workspace }}/scripts/pages-artifact-cleanup.mjs');
             await run({github, context, core}, 'publication-audit');
-  apply:
-    needs: plan
-    # Authorized automatic cleanup. Set the repository variable to disabled for an emergency stop.
-    if: needs.plan.outputs.eligible == 'true' && vars.EV_PAGES_ARTIFACT_CLEANUP != 'disabled'
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          ref: main
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: ev-audit-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
-          path: audit-input
-      - uses: actions/github-script@v8
+      - name: Remove only the verified publication after preserving audit
+        if: steps.plan.outputs.eligible == 'true' && vars.EV_PAGES_ARTIFACT_CLEANUP != 'disabled'
+        uses: actions/github-script@v8
         with:
           script: |
             const {run} = await import('${{ github.workspace }}/scripts/pages-artifact-cleanup.mjs');
-            await run({github, context, core, apply: true});
+            await run({github, context, core, apply: true}, 'publication-audit');

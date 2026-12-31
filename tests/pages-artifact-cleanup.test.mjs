@@ -172,3 +172,18 @@ for (const [label, change] of Object.entries(cases)) test('apply cannot delete: 
   await cleanup({...client,audit:f.audit,now:()=>f.now,apply:true});
   assert.deepEqual(client.deleted,[]);
 });
+
+for (const eventName of ['schedule', 'workflow_dispatch', 'push']) {
+  test('trusted main catch-up validates and deletes only the selected source: '+eventName, async () => {
+    const f=fixture(), client=mocked(f);
+    Object.assign(client.context,{eventName,ref:'refs/heads/main',payload:{}});
+    await cleanup({...client,sourceRunId:'100',audit:f.audit,now:()=>f.now,apply:true});
+    assert.deepEqual(client.deleted,[11]);
+  });
+  test('catch-up rejects other branches: '+eventName, async () => {
+    const f=fixture(),client=mocked(f);
+    Object.assign(client.context,{eventName,ref:'refs/heads/untrusted',payload:{}});
+    await assert.rejects(cleanup({...client,sourceRunId:'100',audit:f.audit,apply:true}),/Unexpected/);
+    assert.deepEqual(client.deleted,[]);
+  });
+}
