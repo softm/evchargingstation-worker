@@ -110,13 +110,18 @@ def summary(samples, anchor, breaks=()):
            or s.get('discarded') or s.get('recovery', {}).get('discarded')
            or s.get('different') != 0 or s.get('compared') != s.get('rows')
            or s.get('start') is None or abs(s['start']-anchor-i*60) >= 2]
-    ties = sum(s.get('corrections', 0) for s in samples)
+    # Complete bridges already contribute to the top-level count.
+    # Failed subsets still create real audit events, never valid minutes.
+    partial_ties = sum(metrics.get('partial', {}).get('corrections', 0)
+                       for s in samples for metrics in (s, s.get('recovery', {})))
+    ties = sum(s.get('corrections', 0) for s in samples) + partial_ties
     broken = sum(abs(g-60) >= 2 for g in gaps)
     return dict(expected=LAST+1, successful=sum(bool(s.get('ok')) for s in samples),
                 attempted=sum(t is not None for t in starts), invalid=bad,
                 minGap=min(gaps, default=None), maxGap=max(gaps, default=None),
                 maxSuccessGap=max(success_gaps, default=None),
-                brokenIntervals=broken, corrections=ties, calls=sum(s['calls'] for s in samples),
+                brokenIntervals=broken, corrections=ties, partialCorrections=partial_ties,
+                calls=sum(s['calls'] for s in samples),
                 compared=sum(s.get('compared', 0) for s in samples),
                 discardedInputs=discarded, sourceRegressions=regressions,
                 undatedConflicts=undated, coverageBreaks=len(breaks),
@@ -237,7 +242,10 @@ def ingest(ctx, client, batch, folder, deadline, metrics, prior, audit=None, sou
         inventory_failure(ctx, batch, metrics, source, exc.code, evidence)
         if known:
             partial = Batch(known, batch.started_at, batch.completed_at, len(known), batch.pages)
-            metrics['partial'] = check_batch(folder, rows, partial, prior, audit, source)
+            # Replay only against a scratch subset. A rejected feed must
+            # not change the next comparison or the runner checkpoint.
+            subset = {k: rows[k] for k in map(record_key, known)}
+            metrics['partial'] = check_batch(folder, subset, partial, prior, audit, source)
         raise
     staged = {k: rows[k] for k in map(record_key, batch.items) if k in rows}
     staged.update(additions)
