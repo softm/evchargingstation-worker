@@ -79,13 +79,27 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_s
                     and recovery_seconds.isdecimal() and not recovery_seconds.startswith('0')):
                 wait = max(60, PERIOD - int(recovery_seconds))
                 return current + min(PERIOD, wait + LEAD)
-            # Rejoin the second five-minute slot with a minute to finish the
-            # delta. Even the dispatch (target minus LEAD) is past minute 8,
-            # so another failure cannot reuse this window for the same snapshot.
             base = dt.datetime.fromisoformat(retry_coverage)
             if base.tzinfo is not None:
                 covered = int(base.timestamp())
                 target = covered + 2 * PERIOD - 60
+                # #1114 spent 49s waiting after three first-page connection
+                # timeouts, leaving no room for another runner after #1115.
+                # Allow 75s for runner startup, three timeouts and ledger save.
+                # Each dispatch is at or beyond the exclusive failure cutoff,
+                # so this checkpoint cannot re-enter the same retry window.
+                if connect_exhausted:
+                    early = target - 75
+                    if covered + PERIOD <= failed < early and current <= target - LEAD:
+                        return max(current, early) + LEAD
+                    # Preserve the earlier ordinary dispatch at +515s for
+                    # failures in the remainder of the original 5–8m band.
+                    if early <= failed <= target - 60 and current <= target - LEAD:
+                        return target
+                    # Reserve 50s before checks for setup and a complete
+                    # response. The receiver still enforces the 10-minute limit.
+                    if early <= failed < target and current <= target + 10:
+                        return max(current, target) + LEAD
                 # A repeated status-only failure in the last minute leaves
                 # no time for another delta. Wait at least 60 seconds so
                 # auto must rebuild against this checkpoint. This window
