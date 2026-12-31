@@ -76,6 +76,11 @@ class ShadowClient(OpenDataClient):
     def _page(self, operation, page_no, parameters):
         page = super()._page(operation, page_no, parameters)
         if operation == 'getChargerStatus':
+            expected = min(self.page_size, max(0, page.total_count-(page_no-1)*self.page_size))
+            if len(page.items) != expected:
+                print('EV rejected page', page_no, 'period', parameters.get('period'),
+                      'reported', page.total_count, 'expected', expected,
+                      'received', len(page.items), flush=True)
             if page_no == 1:
                 self.first_total = page.total_count
             require(page.total_count == self.first_total, 'MOVING_TOTAL')

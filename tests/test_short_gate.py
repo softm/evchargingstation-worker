@@ -59,3 +59,17 @@ class ShortGate(TestCase):
         self.assertEqual(rec(stat='3'), 'reversal')
         self.assertEqual(rec(busiId='BB'), 'unverified')
         self.assertEqual(rec(statUpdDt='20261230150100'), 'newer')
+
+    def test_check_all_conflicts_once_per_station_without_overrun(self):
+        from scripts.hold_check import observe_holds
+        from unittest.mock import Mock, patch
+        from server.client import CallBudget
+        import time
+        client = Mock(budget=CallBudget(2, 2))
+        client.fetch_all.side_effect = lambda *_a, **_kw: client.budget.consume('getChargerInfo')
+        events = {i: dict(statId=s) for i,s in enumerate(['A','B','A','C'])}
+        with patch('scripts.hold_check.classify_hold', return_value=dict(result='repeat')):
+            self.assertEqual(observe_holds(events,client,1,time.time()+60),dict(repeat=3,deferred=1))
+            self.assertEqual(client.fetch_all.call_count, 2)
+            self.assertNotIn('stationChecks',events[3])
+            self.assertEqual(events[2]['stationChecks'][0]['slot'],1)

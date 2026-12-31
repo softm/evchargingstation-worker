@@ -29,3 +29,22 @@ def classify_hold(event, batch):
     else:
         result = 'repeat' if status == event['status'] else 'reversal'
     return dict(result=result, sourceTime=stamp, status=status, observedAt=iso(seen))
+
+
+def observe_holds(history, client, slot, deadline):
+    import time
+    from collections import Counter
+    groups = {}
+    for event in history.values():
+        groups.setdefault(event['statId'], []).append(event)
+    outcomes = Counter()
+    for station, events in sorted(groups.items()):
+        if client.budget.used >= client.budget.per_run or time.time()+12 >= deadline:
+            outcomes['deferred'] += len(events)
+            continue
+        info = client.fetch_all('getChargerInfo', statId=station)
+        for event in events:
+            reading = classify_hold(event, info)
+            event.setdefault('stationChecks', []).append(dict(slot=slot, **reading))
+            outcomes[reading['result']] += 1
+    return dict(outcomes)
