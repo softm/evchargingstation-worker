@@ -186,7 +186,7 @@ def initial(limit):
     rows = {k: checkpoint_row(r) for k,r in base['rows'].items()
             if text(r.get('delYn')).upper() != 'Y'}
     disputed = base_conflicts(base['rows'])
-    return dict(rows=rows, coverage=base['statusCoverageAt'], generation=base['releaseId'],
+    return dict(freshStart=True, rows=rows, coverage=base['statusCoverageAt'], generation=base['releaseId'],
                 baseRegressions=sum(1 for r in base['rows'].values() if r.get('_statusRegressed')),
                 baseConflicts=len(disputed), baseConflictHistory=disputed,
                 samples=[], sha=os.environ['GITHUB_SHA'], run=os.environ['GITHUB_RUN_ID'])
@@ -333,7 +333,11 @@ def collect_slot(ctx, client, folder, deadline, result, audit=None):
     prior = parse_iso(ctx['coverage'])
     now = utcnow()
     require(prior and now >= prior, 'CLOCK_REVERSED')
-    period = observation_period(audit, now)
+    # Only initial synchronization may use one complete national feed
+    # instead of a primary + a later multi-page bridge. Never infer
+    # coverage from a tie follow-up or an incomplete response.
+    bootstrap = ctx.get('freshStart') and result.get('slot') == 0 and ctx.get('samples') == [] and not getattr(audit, 'pending', ())
+    period = window((now-prior).total_seconds()) if bootstrap else observation_period(audit, now)
     result.update(start=time.time(), period=period)
     try:
         batch = complete_feed(client, period, deadline, result)
@@ -349,7 +353,10 @@ def collect_slot(ctx, client, folder, deadline, result, audit=None):
     result.update(batchStart=batch.started_at.timestamp(), end=batch.completed_at.timestamp(),
                   rows=len(batch.items), pages=batch.pages)
     # An extended audit window never certifies a gap in collection.
-    covered = (batch.completed_at-prior).total_seconds() <= 120
+    covered = (batch.completed_at-prior).total_seconds() <= (period*60 if bootstrap else 120)
+    if bootstrap:
+        require(prior <= batch.started_at <= batch.completed_at, 'CLOCK_REVERSED')
+        require(covered, 'STATUS_GAP')
     # Verify the mandatory national input before a moving multi-page bridge
     # can consume the slot budget. Partial validation never moves coverage.
     try:
@@ -404,6 +411,15 @@ def sample(ctx, slot, client, folder, audit=None):
     client.request_trace = result['requests'] = []
     try:
         collect_slot(ctx, client, folder, target+60, result, audit)
+        if (slot in (1, 2, 3) and ctx.get('baseConflictHistory')
+                and os.environ.get('GITHUB_JOB') in ('p0', 'p1', 'p2')):
+            from scripts.hold_check import classify_hold
+            hold = next(iter(ctx['baseConflictHistory'].values()))
+            require(time.time()+12 < target+60, 'INVENTORY_TIMEOUT')
+            info = client.fetch_all('getChargerInfo', statId=hold['statId'])
+            reading = classify_hold(hold, info)
+            hold.setdefault('stationChecks', []).append(dict(slot=slot, **reading))
+            print('EV held inventory observation', slot, reading['result'], flush=True)
         require(abs(result['start']-target) < 2, 'SLOT_MISSED')
         require(time.time() < target+60, 'SLOT_OVERRUN')
         result['ok'] = True
@@ -454,7 +470,7 @@ def main():
     ROOT.mkdir(exist_ok=True)
     if part == 0:
         ctx = initial(int(os.environ['DAY_LIMIT']))
-        ctx['anchor'] = int(time.time()+52)//60*60+10
+        ctx['anchor'] = int(time.time()) + 3
         check_start(ctx['coverage'], ctx['anchor'])
     else:
         ctx = read(ROOT, dict(name='checkpoint.gz', sha256=os.environ['PREVIOUS']))

@@ -26,3 +26,36 @@ class ShortGate(TestCase):
                 self.assertEqual(path.read_text(), 'unavailable=true\n')
                 factory.return_value.request.assert_not_called()
                 self.assertEqual(factory.return_value.close.call_count, 2)
+
+    def test_first_feed_must_cover_response(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import Mock, patch
+        from scripts import minute_day as day
+        now = datetime(2026,12,31,12,tzinfo=timezone.utc)
+        ctx = dict(freshStart=True, coverage=day.iso(now-timedelta(seconds=140)), samples=[])
+        with patch.object(day,'utcnow',return_value=now), patch.object(day,'complete_feed') as get, patch.object(day,'ingest') as ingest:
+            get.return_value = day.Batch([],now,now+timedelta(seconds=41),0,1)
+            with self.assertRaisesRegex(day.CollectionError, 'STATUS_GAP'):
+                day.collect_slot(ctx,Mock(),None,0,dict(slot=0))
+            ingest.assert_not_called()
+            get.reset_mock()
+            get.return_value = day.Batch([],now,now+timedelta(seconds=4),0,1)
+            day.collect_slot(ctx,Mock(),None,0,dict(slot=0))
+            self.assertEqual(get.call_count, 1)
+            self.assertEqual(get.call_args.args[1], 3)
+            self.assertEqual(ctx['coverage'], day.iso(now))
+
+    def test_hold_diagnostic_never_certifies_stale_or_wrong_identity(self):
+        from scripts.hold_check import classify_hold
+        from server.client import Batch, iso, utcnow
+        now = utcnow()
+        prior = '2026-12-30T06:00:00Z'
+        event = dict(statId='A', chgerId='01', operator='AA', inventoryOperator='AA',
+                     inventoryTime=prior, sourceTime=prior, status='2')
+        row = dict(statId='A', chgerId='01', busiId='AA', stat='2', delYn='N',
+                   statUpdDt='20261230150000', _observedAt=iso(now))
+        rec = lambda **change: classify_hold(event, Batch([dict(row, **change)],now.replace(microsecond=0),now,1,1))['result']
+        self.assertEqual(rec(), 'repeat')
+        self.assertEqual(rec(stat='3'), 'reversal')
+        self.assertEqual(rec(busiId='BB'), 'unverified')
+        self.assertEqual(rec(statUpdDt='20261230150100'), 'newer')
