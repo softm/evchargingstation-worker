@@ -614,11 +614,11 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result["operation"], "full")
         self.assertEqual(self.client.operations[-1][0], "getChargerInfo")
 
-    def test_slow_status_pages_must_overlap_the_previous_confirmation(self):
+    def slow_status_recovery(self, replacement):
         self.full()
         self.clock.advance(540)
         self.client.add([])
-        self.client.add([row(stat="3")])
+        self.client.add([replacement])
         fetch_all = self.client.fetch_all
 
         def delayed_fetch(operation, **parameters):
@@ -633,7 +633,17 @@ class CollectorTests(unittest.TestCase):
 
         self.assertEqual(result["operation"], "full-recovery")
         self.assertEqual(self.client.operations[-1][0], "getChargerInfo")
+
+    def test_slow_status_pages_must_overlap_the_previous_confirmation(self):
+        self.slow_status_recovery(row(stat="3", statUpdDt="20261019091000"))
         self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "3")
+
+    def test_slow_status_recovery_does_not_make_tied_status_public(self):
+        self.slow_status_recovery(row(stat="3"))
+        self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "0")
+        private = next(iter(read_json(self.collector.state_path)["rows"].values()))
+        self.assertEqual(private["stat"], "3")
+        self.assertEqual(self.manifest()["statusConflicts"], 1)
 
     def test_malformed_status_does_not_renew_previous_available_charger(self):
         malformed = (
@@ -814,6 +824,50 @@ class CollectorTests(unittest.TestCase):
         self.collector.run("status")
         self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "3")
         self.assertNotIn("statusRegressions", self.manifest())
+
+    def test_repeat_inventory_cannot_drop_hold_without_source_evidence(self):
+        before = row(statUpdDt="20261019085910", stat="3", nowTsdt="20261019085800")
+        self.full([before])
+        for change in (dict(statUpdDt="20261019083250"), dict(statUpdDt=""),
+                       dict(statUpdDt="bad"), dict(stat=""), dict(busiId=""),
+                       dict(statUpdDt="20261019083250")):
+            self.clock.advance(300)
+            self.full([dict(before, addr="new", **change)])
+            station = self.region()["stations"][0]
+            self.assertEqual(station["address"], "new")
+            self.assertEqual(station["chargers"][0]["status"], "0")
+            self.assertIsNone(station["chargers"][0]["currentStartedAt"])
+            self.assertEqual(self.manifest()["statusRegressions"], 1)
+        self.full([before])
+        self.assertNotIn("statusRegressions", self.manifest())
+        self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "3")
+
+    def test_held_inventory_missing_owner_requires_original_operator_in_delta(self):
+        before = row(statUpdDt="20261019085910")
+        self.full([dict(before, _statusConflict=True, _statusRegressed=True, _regressionOwner="OTHER")])
+        self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "2")
+        self.full([dict(before, statUpdDt="20261019085000")])
+        self.full([dict(before, busiId="", statUpdDt="20261019090000")])
+        self.assertEqual(self.manifest()["statusRegressions"], 1)
+        self.assertEqual(self.region()["stations"][0]["operatorId"], "")
+        self.clock.advance(300)
+        self.client.add([dict(before, stat="3", statUpdDt="20261019090100")])
+        self.collector.run("status")
+        self.assertNotIn("statusRegressions", self.manifest())
+        self.assertEqual(self.region()["stations"][0]["chargers"][0]["status"], "3")
+        private = next(iter(read_json(self.collector.state_path)["rows"].values()))
+        self.assertNotIn("_regressionOwner", private)
+
+    def test_inventory_tie_with_prior_or_held_timestamp_needs_newer_source(self):
+        before = [row(charger=c, statUpdDt="20261019085910") for c in ("01", "02", "03")]
+        self.full(before)
+        self.full([before[0], dict(before[1], statUpdDt="20261019085000"), before[2]])
+        self.full([dict(r, stat="3", busiId="OTHER" if r is before[2] else "TEST") for r in before])
+        self.assertEqual(self.manifest()["statusConflicts"], 2)
+        self.assertEqual([r["status"] for r in self.region()["stations"][0]["chargers"]], ["0","0","3"])
+        self.full([before[0], dict(before[1], statUpdDt="20261019090000")])
+        self.assertEqual(self.manifest()["statusConflicts"], 1)
+        self.assertEqual([r["status"] for r in self.region()["stations"][0]["chargers"]], ["0","2"])
 
     def test_full_refresh_respects_operator_deletion_and_real_catchup(self):
         self.full([row(charger=c, statUpdDt="20261019085900") for c in ("01","02","03")])
