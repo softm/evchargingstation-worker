@@ -42,6 +42,20 @@ def base_conflicts(rows):
     return result
 
 
+def input_issues(sample):
+    """A replay can restore coverage without providing clean confirmation."""
+    issues = []
+    if sample.get('retries'):
+        issues.append('retry')
+    if any('kind' in row for row in sample.get('requests', ())):
+        issues.append('request_error')
+    for source, metrics in (('primary', sample), ('recovery', sample.get('recovery', {}))):
+        for field in ('discarded', 'partial', 'error'):
+            if metrics.get(field):
+                issues.append(source + '.' + field)
+    return issues
+
+
 def base_result(event, reading, sample):
     if not sample['ok']:
         return 'failed'
@@ -52,6 +66,8 @@ def base_result(event, reading, sample):
     if reading['sourceTime'] < event['sourceTime']:
         return 'older'
     if reading['sourceTime'] > event['sourceTime']:
+        if input_issues(sample):
+            return 'unverified_input'
         return 'later' if reading['source'] == 'primary' else 'bridge'
     if (event['inventoryTime'] != event['sourceTime'] or not event['status']
             or event['inventoryOperator'] != event['operator']):
@@ -110,7 +126,12 @@ class Observation:
                            pageObservedAt=page_times.get(key), sourceTime=stamp,
                            status=status, operator=owner)
 
+    def check_counts(self):
+        # Report only this slot's follow-ups, excluding newly created events.
+        return dict(Counter(e['checks'][-1]['result'] for e in self.pending))
+
     def finish(self, sample):
+        issues = input_issues(sample)
         # Never turn baseline holds into new corrections or extend their poll window.
         # Bound storage per outcome across the entire run, including runner handoffs.
         for key, event in self.baseline.items():
@@ -127,12 +148,13 @@ class Observation:
                 if any(r['sourceTime']==e['sourceTime'] and r['status']!=e['after']
                        for r in observations):
                     e['reversal'] = True
-                e['originOK'] = sample['ok']
+                e['originIssues'] = issues
+                e['originOK'] = sample['ok'] and not issues
             else:
                 result = classify(e, observations, sample)
                 e['checks'].append(dict(slot=self.slot, result=result, start=sample.get('start'),
                                         period=sample.get('period'), error=sample.get('error'),
-                                        observations=observations))
+                                        issues=issues, observations=observations))
             e['verdict'] = verdict(e)
         self.history.extend(self.created)
 
@@ -143,6 +165,8 @@ def classify(event, observations, sample):
         return 'conflict'
     if not sample['ok']:
         return 'failed'
+    if input_issues(sample):
+        return 'unverified_input'
     primary = next((r for r in observations if r['source']=='primary'), None)
     if not primary:
         return 'absent'

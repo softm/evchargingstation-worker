@@ -371,6 +371,8 @@ def main():
             audit = Observation(history, slot, ctx.get('baseConflictHistory'))
             item = sample(ctx, slot, client, Path(tmp), audit)
             audit.finish(item)
+            if audit.pending:
+                print('EV correction checks', slot, json.dumps(audit.check_counts()), flush=True)
             if audit.created or audit.pending:
                 # Permit live inspection without disclosing individual IDs in logs.
                 print('EV correction counts', slot, json.dumps(counts(history)), flush=True)
