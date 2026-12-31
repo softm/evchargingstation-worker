@@ -187,3 +187,19 @@ for (const eventName of ['schedule', 'workflow_dispatch', 'push']) {
     assert.deepEqual(client.deleted,[]);
   });
 }
+
+test('catch-up workflow selection uses supported artifact route and skips existing audits', async () => {
+  const {readFileSync}=await import('node:fs');
+  const source=readFileSync(new URL('../.github/workflows/pages-artifact-cleanup.yml',import.meta.url),'utf8');
+  const code=source.split('script: |')[1].split('\n  plan:')[0].split('\n').map(x=>x.replace(/^ {12}/,'')).join('\n');
+  const outputs={};
+  const github={rest:{actions:{
+    listWorkflowRuns:async()=>({data:{workflow_runs:[{id:1,run_attempt:1},{id:2,run_attempt:1},{id:3,run_attempt:2}]}}),
+    listWorkflowRunArtifacts:'run-artifacts'
+  }},request:async(route,args)=>{
+    assert.equal(route,'GET /repos/{owner}/{repo}/actions/artifacts');
+    return {data:{artifacts:args.name==='ev-audit-1-1'?[{expired:false}]:[]}};
+  },paginate:async()=>[{name:'ev-data-1',expired:false},{name:'ev-receipt-1',expired:false}]};
+  await new (Object.getPrototypeOf(async function(){}).constructor)('github','context','core',code)(github,{eventName:'schedule',repo:{owner:'softm',repo:'evchargingstation-worker'}},{setOutput:(k,v)=>outputs[k]=v});
+  assert.equal(outputs.runs,'[2]');
+});
