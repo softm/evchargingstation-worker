@@ -40,7 +40,7 @@ function attemptTime(bytes) {
 export async function verifyPages({
   read = path => readFile('.pages/data/' + path),
   request = fetch, sleep = wait, now = Date.now,
-  warn = console.warn, budgetMs = 150_000, staleUntil, previous
+  warn = console.warn, budgetMs = 150_000, staleUntil, previous, onExpiredManifest
 } = {}) {
   const manifest = await read('manifest.json');
   const expected = JSON.parse(manifest);
@@ -58,7 +58,20 @@ export async function verifyPages({
     });
     assert.ok(res.ok && ['*', origin].includes(res.headers.get('access-control-allow-origin')),
       'HTTP or CORS error at ' + path);
-    return Buffer.from(await res.arrayBuffer());
+    const received = Buffer.from(await res.arrayBuffer());
+    // #1419: retries may expose a release older than the last receipt.
+    // Inspect both manifest reads and any rollback checks, without changing
+    // the byte comparison, retry budget or publication decision.
+    if (path === 'manifest.json' && onExpiredManifest && !manifest.equals(received)) {
+      let snapshot;
+      try { snapshot = JSON.parse(received); } catch {}
+      if (snapshot?.schemaVersion === 1 && snapshot.mode === 'snapshot' &&
+          typeof snapshot.statusCoverageAt === 'string') {
+        const ageMs = now() - Date.parse(snapshot.statusCoverageAt);
+        if (Number.isSafeInteger(ageMs) && ageMs >= 600_000) onExpiredManifest(ageMs);
+      }
+    }
+    return received;
   }
   for (const [index, path] of paths.entries()) {
     const bytes = path === 'manifest.json' ? manifest : await read(path);
@@ -148,9 +161,18 @@ export async function verifyPages({
 }
 
 // Signal only publication lag. The failed step must still prevent a receipt.
-export async function verifyPublication(options, output = process.env.GITHUB_OUTPUT) {
+export async function verifyPublication(options, output = process.env.GITHUB_OUTPUT, envFile) {
+  let expiredAgeMs = 0;
   try {
-    return await verifyPages(options);
+    const generatedAt = await verifyPages({...options, onExpiredManifest(ageMs) {
+      expiredAgeMs = Math.max(expiredAgeMs, ageMs);
+      console.warn('EV expired public manifest', JSON.stringify({ageMs}));
+    }});
+    // Send only a validated number to the receipt step of this deploy job.
+    if (expiredAgeMs && envFile) {
+      await appendFile(envFile, 'EV_EXPIRED_MANIFEST_AGE_MS=' + expiredAgeMs + '\n');
+    }
+    return generatedAt;
   } catch (error) {
     if (error instanceof StalePublication && output) {
       await appendFile(output, 'stale_pages=true\n');
@@ -169,5 +191,5 @@ if (import.meta.main) {
       if (error.code !== 'ENOENT') throw error;
     }
   }
-  console.log('Pages verified', DATA_ROOT, await verifyPublication({staleUntil, previous}));
+  console.log('Pages verified', DATA_ROOT, await verifyPublication({staleUntil, previous}, process.env.GITHUB_OUTPUT, process.env.GITHUB_ENV));
 }
