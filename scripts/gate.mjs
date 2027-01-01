@@ -47,7 +47,7 @@ export function checkCycle(manifest, previous, now=Date.now()){
 // Measure the last *confirmed* data seen until the replacement is verified.
 // Do not use the private collection cache, the Actions result or the comparison
 // gate as proof of publication. Log only bounded counters, never station data.
-export function freshness(row, previous, verifiedMs, revision){
+export function freshness(row, previous, verifiedMs, revision, expiredManifestAgeMs){
   const coverage=Date.parse(row.coverage);
   if(row.published!==true || row.outcome!=='success' || !(row.originCalls>0) ||
      !Number.isFinite(coverage) || !Number.isSafeInteger(verifiedMs) || verifiedMs<coverage ||
@@ -60,19 +60,25 @@ export function freshness(row, previous, verifiedMs, revision){
     last<=prior.verifiedMs && prior.verifiedMs<verifiedMs &&
     Number.isSafeInteger(prior.count) && prior.count>0;
   const ageMs=comparable ? verifiedMs-last : null;
-  const continuous=comparable && ageMs<600000;
+  const publicExpired=expiredManifestAgeMs!==undefined;
+  if(publicExpired) assert(Number.isSafeInteger(expiredManifestAgeMs) && expiredManifestAgeMs>=600000,
+    'Invalid expired public manifest age');
+  const continuous=comparable && ageMs<600000 && !publicExpired;
   const since=continuous ? prior.since : verifiedMs;
   return {revision, verifiedMs, since, elapsedMs:verifiedMs-since,
     count:continuous ? prior.count+1 : 1,
     gapMs:comparable ? coverage-last : null, ageMs,
     maxGapMs:continuous ? Math.max(prior.maxGapMs,coverage-last) : 0,
     maxAgeMs:continuous ? Math.max(prior.maxAgeMs,ageMs) : 0,
-    expired:comparable && !continuous};
+    ...(publicExpired ? {expiredManifestAgeMs} : {}),
+    expired:publicExpired || (comparable && !continuous)};
 }
 
 export function retainReceipts(rows,row,verifiedMs=Date.now()){
   if(process.env.GITHUB_JOB==='deploy' && process.env.GITHUB_RUN_ID===row.run){
-    const summary=freshness(row,rows.at(-1),verifiedMs,process.env.GITHUB_SHA);
+    const age=process.env.EV_EXPIRED_MANIFEST_AGE_MS;
+    const summary=freshness(row,rows.at(-1),verifiedMs,process.env.GITHUB_SHA,
+      age===undefined ? undefined : Number(age));
     assert(summary,'Unverified EV publication');
     console.log('EV verified freshness',JSON.stringify(summary));
     row={...row,freshness:summary};
