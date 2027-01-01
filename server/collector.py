@@ -535,6 +535,33 @@ class Collector:
             if path.name not in keep:
                 shutil.rmtree(path, ignore_errors=True)
 
+    def _scheduled_delta(self, previous: dict[str, Any], requested: str) -> tuple[dict[str, Any], Batch]:
+        try:
+            return self._delta(previous)
+        except CollectionError as error:
+            # #1338: one short page forced an otherwise healthy checkpoint
+            # through a national rebuild. Only retry the production delta,
+            # never an inventory catch-up or an explicit status request.
+            if (error.code != "INCOMPLETE_PAGE" or requested != "auto"
+                    or self.mode != "snapshot" or not self.adaptive_period or self.period != 10
+                    or os.environ.get("EV_COMPARE_INPUT") != "true"):
+                raise
+            coverage = parse_iso(previous.get("statusCoverageAt"))
+            # Leave at least 210 seconds for the replacement and publication.
+            if not coverage or not 0 <= (self.clock() - coverage).total_seconds() <= 390:
+                raise
+            try:
+                self.client.budget.check_pages(max(1, self.client.budget.used))
+            except CollectionError as limit:
+                if limit.code not in {"RUN_BUDGET_EXCEEDED", "DAILY_BUDGET_EXCEEDED"}:
+                    raise
+                raise error from limit
+        # No partial rows survive. Recompute the overlap from the unchanged
+        # checkpoint and charge every request to the same ledger. A second
+        # failure goes through the existing recovery and publication guards.
+        print("EV retry incomplete status batch from page 1", flush=True)
+        return self._delta(previous)
+
     def run(self, requested: str = "auto") -> dict[str, Any]:
         if requested not in {"auto", "full", "status"}:
             raise ValueError("mode must be auto, full or status")
@@ -555,7 +582,7 @@ class Collector:
                     state, batch = self._full(len(previous.get("rows", {})))
                 else:
                     try:
-                        state, batch = self._delta(previous)
+                        state, batch = self._scheduled_delta(previous, requested)
                     except CollectionError as error:
                         if error.code not in {"NEW_CHARGER", "ID_COLLISION", "STATUS_GAP"}:
                             raise
