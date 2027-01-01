@@ -16,6 +16,25 @@ export async function registryDigests(read = path => readFile('.pages/data/' + p
 
 const origin = 'https://ev.softm.net';
 
+// A collection-attempt file is operational metadata, not proof of publication.
+// The timestamp must come from the exact bounded schema written by
+// record_collection_attempt.py. Unknown bytes and same-time changes are not lag.
+function attemptTime(bytes) {
+  try {
+    const meta = JSON.parse(bytes);
+    if (!meta || Object.keys(meta).sort().join(',') !== 'attemptedAt,code,schemaVersion,status'
+        || meta.schemaVersion !== 1 || typeof meta.attemptedAt !== 'string'
+        || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(meta.attemptedAt)
+        || !((meta.status === 'success' && meta.code === null)
+          || (meta.status === 'error' && typeof meta.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(meta.code)))) {
+      return NaN;
+    }
+    const value = Date.parse(meta.attemptedAt);
+    return Number.isFinite(value) && new Date(value).toISOString().slice(0,19) === meta.attemptedAt.slice(0,19)
+      ? value : NaN;
+  } catch { return NaN; }
+}
+
 // Shared deadline for the whole publication. Retry only the public copy,
 // never the provider request. Keep the receipt blocked until every byte matches.
 export async function verifyPages({
@@ -25,8 +44,10 @@ export async function verifyPages({
 } = {}) {
   const manifest = await read('manifest.json');
   const expected = JSON.parse(manifest);
-  const paths = ['manifest.json', 'collection-attempt.json', 'fees.json',
-    expected.regions[0].path, expected.searchIndex.path, ...registries, 'manifest.json'];
+  // Verify the content and registry shards before checking the attempt metadata.
+  // A stale attempt can only preserve cadence after those bytes are confirmed.
+  const paths = ['manifest.json', 'fees.json', expected.regions[0].path,
+    expected.searchIndex.path, ...registries, 'collection-attempt.json', 'manifest.json'];
   const start = now();
   const deadline = start + budgetMs;
   let query = 0;
@@ -62,6 +83,29 @@ export async function verifyPages({
                 Date.parse(snapshot.statusCoverageAt) < Date.parse(expected.statusCoverageAt) &&
                 snapshot.totalStations > 0 && Array.isArray(snapshot.regions) && snapshot.regions.length) {
               throw new StalePublication('Different data at ' + path + detail);
+            }
+          }
+          if (path === 'collection-attempt.json') {
+            const expectedAttempt = attemptTime(bytes);
+            const observedAttempt = attemptTime(received);
+            const coverage = Date.parse(expected.statusCoverageAt);
+            const nowMs = now();
+            const stamp = value => Number.isFinite(value) ? new Date(value).toISOString() : 'invalid';
+            detail = ' expected=' + stamp(expectedAttempt) + ' observed=' + stamp(observedAttempt);
+            // #1201: even after the manifest and data converge, GitHub Pages can
+            // serve a much older attempt record. Keep verification failed and
+            // do NOT confirm a receipt. Only the normal successor may continue,
+            // after rechecking that the manifest itself did not roll back.
+            if (expected.schemaVersion === 1 && expected.mode === 'snapshot' &&
+                Number.isFinite(observedAttempt) && Number.isFinite(coverage) &&
+                expectedAttempt >= coverage && observedAttempt < coverage &&
+                Number.isSafeInteger(staleUntil) && staleUntil > 0 &&
+                nowMs + delay >= Math.min(deadline, staleUntil)) {
+              const left = deadline - nowMs;
+              if (left > 0 && manifest.equals(await publicBytes('manifest.json', Math.min(left, 5000)))
+                  && now() <= deadline) {
+                throw new StalePublication('Different data at ' + path + detail);
+              }
             }
           }
           if (registries.includes(path)) {
