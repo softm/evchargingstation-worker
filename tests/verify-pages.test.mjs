@@ -262,7 +262,7 @@ test('1419: an expired public response breaks continuity even when the next retr
     assert.equal(f.calls.at(-1), 'manifest.json');
     const env = (await readFile(envFile, 'utf8')).trim();
     process.env = {...original, GITHUB_JOB:'deploy', GITHUB_RUN_ID:'1419', GITHUB_SHA:'rev'};
-    delete process.env.EV_EXPIRED_MANIFEST_AGE_MS;
+    delete process.env.EV_EXPIRED_PUBLIC_AGE_MS;
     if (env) {
       const [key, value] = env.split('=');
       process.env[key] = value;
@@ -277,6 +277,26 @@ test('1419: an expired public response breaks continuity even when the next retr
     assert.equal(summary.expired, expired);
     assert.equal(summary.count, expired ? 1 : 55);
     assert.equal(summary.since, expired ? verified : previous.freshness.since);
-    assert.equal(summary.expiredManifestAgeMs, expired ? age : undefined);
+    assert.equal(summary.expiredPublicAgeMs, expired ? age : undefined);
+  }
+});
+
+test('1422: detect expired registry coverage, ignoring individual charger change times', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ev-1422-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const file = join(dir, 'env');
+  const start = Date.parse('2027-01-01T19:07:58.153Z');
+  for (const shard of ['00','ff']) {
+    for (const age of [599999, 600000, 752153]) {
+      await writeFile(file, '');
+      const stamp = new Date(start - age).toISOString();
+      const row = ['11', 'AA', stamp, [['01', '2', '2026-10-01T00:00:00Z']]];
+      const prior = JSON.stringify({schemaVersion:1, stations:{AA:row, BB:row}});
+      const f = fixture((path, elapsed) =>
+        path === 'status-v1/'+shard+'.json' && !elapsed ? prior : undefined);
+      f.options.now = () => start + f.elapsed();
+      await verifyPublication(f.options, undefined, file);
+      assert.equal(await readFile(file, 'utf8'), age >= 600000 ? 'EV_EXPIRED_PUBLIC_AGE_MS='+age+'\n' : '');
+    }
   }
 });
