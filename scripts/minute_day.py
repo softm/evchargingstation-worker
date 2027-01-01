@@ -24,7 +24,9 @@ SLOT_LIMIT = 6
 # Maximum per minute: original 3, recovery 6, correction audit 6.
 RESERVE = (LAST + 1) * (3 + 6 + SLOT_LIMIT)
 DATES = ('2027-01-01', '2027-01-02')
-START_HOUR, STOP_HOUR = 1, 3
+START_HOUR, STOP_HOUR = 9, 11
+PRIOR_PROBE_CALLS = 9  # Jan 1, run 53003410847 (p0 only)
+JAN_1_RESERVED = 8310  # Do not raise the live collection ceiling mid-day.
 PROBE_SLOTS = 5
 ROTATIONS = 6
 SEGMENTS = 6 + ROTATIONS
@@ -40,7 +42,8 @@ def allowance(day):
         return 2*(LAST+1)*SLOT_LIMIT
     # Only one probe can make requests. Count it separately from s0.
     if day == DATES[0]:
-        return (PROBE_SLOTS + LAST - 60*START_HOUR) * SLOT_LIMIT
+        remaining = (PROBE_SLOTS + LAST - 60*START_HOUR) * SLOT_LIMIT
+        return max(JAN_1_RESERVED, PRIOR_PROBE_CALLS + remaining)
     if day == DATES[1]:
         # Include the closing sample and an attempt crossing midnight.
         return (60*STOP_HOUR + 2) * SLOT_LIMIT

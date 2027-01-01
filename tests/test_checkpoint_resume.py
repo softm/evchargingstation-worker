@@ -38,26 +38,33 @@ class CheckpointResumeTest(unittest.TestCase):
         self.assertIn('needs: [p0, p1, p2]', self.workflow)
         self.assertIn("contains(needs.*.result, 'success')", self.workflow)
         for condition in ("github.event.before == ", "github.run_attempt == '1'",
-                          "github.event.before == 'e4a9a19b8cb0dc738fed31e55a6e45671aeaf0ab'",
-                          "startsWith(github.event.head_commit.message, '[ev-probe-06]')",
+                          "github.event.before == '3a52728f9d4f618651571e46f925fc55498c13ba'",
+                          "startsWith(github.event.head_commit.message, '[ev-probe-07]')",
                           "vars.PAUSE_EV_COLLECTION != 'true'", "vars.EV_STATUS_OWNER == 'actions'"):
             self.assertEqual(self.workflow.count(condition), 15)
         self.assertLess(self.workflow.index('gh api'), self.workflow.index('DATA_GO_KR_SERVICE_KEY'))
-        for date, reserve, production in [('2026-12-31', 17292, 12708), ('2027-01-01', 8310, 21690), ('2027-01-02', 1092, 28908)]:
+        for date, reserve, production in [('2026-12-31', 17292, 12708), ('2027-01-01', 8310, 21690), ('2027-01-02', 3972, 26028)]:
             self.assertEqual(allowance(date), reserve)
             self.assertEqual(ceiling(30000, date), production)
+
+    def test_prior_probe_and_current_run_fit_existing_reservation(self):
+        from scripts.minute_day import PRIOR_PROBE_CALLS, PROBE_SLOTS, SLOT_LIMIT, LAST, START_HOUR
+        self.assertEqual(PRIOR_PROBE_CALLS, 9)
+        total = PRIOR_PROBE_CALLS + (PROBE_SLOTS + LAST - 60 * START_HOUR) * SLOT_LIMIT
+        self.assertEqual(total, 5439)
+        self.assertLessEqual(total, allowance('2027-01-01'))
 
     def test_kst_launch_window_and_cross_midnight_reservations(self):
         from datetime import datetime
         from scripts.minute_day import in_start_window, LAST, PROBE_SLOTS, SLOT_LIMIT
         from server.client import KST
-        for stamp, valid in [('01 00:59:59', False), ('01 01:00:00', True),
-                             ('01 02:59:59', True), ('01 03:00:00', False),
-                             ('02 01:00:00', False)]:
+        for stamp, valid in [('01 08:59:59', False), ('01 09:00:00', True),
+                             ('01 10:59:59', True), ('01 11:00:00', False),
+                             ('02 09:00:00', False)]:
             anchor = datetime.fromisoformat('2027-01-' + stamp + '+09:00')
             self.assertEqual(in_start_window(anchor), valid)
             if valid:
-                calls = {'2027-01-01': PROBE_SLOTS * SLOT_LIMIT, '2027-01-02': 0}
+                calls = {'2027-01-01': 9 + PROBE_SLOTS * SLOT_LIMIT, '2027-01-02': 0}
                 for slot in range(LAST+1):
                     for offset in (0, 59):
                         day = datetime.fromtimestamp(anchor.timestamp()+60*slot+offset, KST)
