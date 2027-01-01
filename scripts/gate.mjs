@@ -22,6 +22,28 @@ export function checkTransition(env){
 // needed for comparison continuity, even if it came from a dispatch.
 const scheduled = rows => rows.filter(row=>row.event==='schedule').slice(-3);
 
+// The public byte check must match the local artifact before confirmation.
+// A past outage is reported, but should never block its fresh replacement.
+export function checkCycle(manifest, previous, now=Date.now()){
+  const covered=Date.parse(manifest.statusCoverageAt);
+  const ageMs=now-covered;
+  assert.equal(manifest.mode,'snapshot');
+  assert.equal(manifest.freshnessThresholdSeconds,600);
+  assert(ageMs>=0 && ageMs<600000,'Invalid or expired EV coverage');
+  assert(Array.isArray(manifest.regions) && manifest.regions.length>0);
+  assert.equal(new Set(manifest.regions.map(r=>r.code)).size,manifest.regions.length);
+  for(const [key,total] of [['stationCount','totalStations'],['chargerCount','totalChargers']]){
+    assert(manifest.regions.every(r=>Number.isSafeInteger(r[key]) && r[key]>0));
+    assert.equal(manifest.regions.reduce((sum,r)=>sum+r[key],0),manifest[total],total);
+  }
+  const last=previous?.published===true ? Date.parse(previous.coverage) : null;
+  const gapMs=last===null ? null : covered-last;
+  assert(gapMs===null || gapMs>0,'EV coverage did not advance');
+  return {coverage:manifest.statusCoverageAt,ageMs,gapMs,
+    previousExpired:last===null ? null : now-last>=600000,
+    stations:manifest.totalStations,chargers:manifest.totalChargers};
+}
+
 // Measure the last *confirmed* data seen until the replacement is verified.
 // Do not use the private collection cache, the Actions result or the comparison
 // gate as proof of publication. Log only bounded counters, never station data.
@@ -48,9 +70,10 @@ export function freshness(row, previous, verifiedMs, revision){
     expired:comparable && !continuous};
 }
 
-export function retainReceipts(rows,row){
+export function retainReceipts(rows,row,verifiedMs=Date.now()){
   if(process.env.GITHUB_JOB==='deploy' && process.env.GITHUB_RUN_ID===row.run){
-    const summary=freshness(row,rows.at(-1),Date.now(),process.env.GITHUB_SHA);
+    const summary=freshness(row,rows.at(-1),verifiedMs,process.env.GITHUB_SHA);
+    assert(summary,'Unverified EV publication');
     console.log('EV verified freshness',JSON.stringify(summary));
     row={...row,freshness:summary};
   }

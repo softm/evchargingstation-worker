@@ -19,6 +19,15 @@ from server.collector import Collector, empty_manifest
 from server.http_server import positive_environment
 
 
+def attempt_code(error):
+    # The external report accepts fixed symbolic codes only. Quota,
+    # throttling and configuration errors must not request a new runner.
+    if error.retryable and (error.code in {"01", "04", "05"} or
+                            (error.code == "HTTP_ERROR" and error.http_status in {500, 502, 503, 504})):
+        return "TEMPORARY_PROVIDER_ERROR"
+    return error.code
+
+
 def export_status_checkpoint(output, attempts, destination, connect_timeouts=None):
     """Pass the unchanged status checkpoint only for a status-only failure."""
     if not destination or set(attempts) != {"getChargerStatus"}:
@@ -113,7 +122,7 @@ def main() -> int:
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except CollectionError as error:
-        print(json.dumps({"status": "error", "code": error.code, "message": error.message}, ensure_ascii=False), file=sys.stderr)
+        print(json.dumps({"status": "error", "code": attempt_code(error), "message": error.message}, ensure_ascii=False), file=sys.stderr)
         return 1
     except (OSError, ValueError):
         print(json.dumps({"status": "error", "code": "LOCAL_CONFIGURATION_ERROR", "message": "수집 환경변수와 파일 저장 경로를 확인해 주세요. 기존 정상 데이터를 유지합니다."}, ensure_ascii=False), file=sys.stderr)

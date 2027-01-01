@@ -47,6 +47,23 @@ def push_mode(path, now=None):
     return 'idle' if age >= 210 else 'skip'
 
 
+def repairable(path, due, now=None):
+    # A newer cache supersedes the failed upload. Do not publish an older
+    # cache, a failed attempt or a snapshot near its next collection slot.
+    current = now or datetime.now(timezone.utc)
+    age = reusable_age(path, current)
+    if age is None or age >= 180:
+        return False
+    try:
+        manifest = json.loads(path.read_text())
+        attempt = json.loads((path.parent / 'collection-attempt.json').read_text())
+        stamp = datetime.fromisoformat(manifest['statusCoverageAt'])
+        return (manifest.get('mode') == 'snapshot' and attempt.get('status') == 'success'
+                and attempt.get('code') is None and int(stamp.timestamp()) + 300 == int(due))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 def transport_ready(connect=HTTPSConnection):
     # No HTTP request, key, query string, or response body. Test the same
     # host as the collector with certificate verification enabled.
@@ -97,6 +114,8 @@ def yield_runner(path, env, now=None, probe=transport_ready):
 
 
 if __name__ == '__main__':
+    if '--repair' in sys.argv[2:]:
+        sys.exit(0 if repairable(Path(sys.argv[1]), os.getenv('DUE_EPOCH')) else 1)
     if '--push-mode' in sys.argv[2:]:
         print(push_mode(Path(sys.argv[1])))
         sys.exit(0)
