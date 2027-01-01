@@ -14,6 +14,19 @@ export async function registryDigests(read = path => readFile('.pages/data/' + p
   return Object.fromEntries(await Promise.all(registries.map(async path => [path, digest(await read(path))])));
 }
 
+// Only a shared station coverage timestamp identifies a stale public shard.
+// Per-charger change times can legitimately be much older.
+function publicCoverage(path, received) {
+  let data;
+  try { data = JSON.parse(received); } catch { return; }
+  if (data?.schemaVersion !== 1) return;
+  if (path === 'manifest.json') return data.mode === 'snapshot' ? data.statusCoverageAt : undefined;
+  if (!registries.includes(path) || !data.stations || Array.isArray(data.stations)) return;
+  const stations = Object.values(data.stations);
+  const stamp = stations[0]?.[2];
+  if (stations.length && stations.every(row => Array.isArray(row) && row[2] === stamp)) return stamp;
+}
+
 const origin = 'https://ev.softm.net';
 
 // A collection-attempt file is operational metadata, not proof of publication.
@@ -40,7 +53,7 @@ function attemptTime(bytes) {
 export async function verifyPages({
   read = path => readFile('.pages/data/' + path),
   request = fetch, sleep = wait, now = Date.now,
-  warn = console.warn, budgetMs = 150_000, staleUntil, previous, onExpiredManifest
+  warn = console.warn, budgetMs = 150_000, staleUntil, previous, onExpiredPublic
 } = {}) {
   const manifest = await read('manifest.json');
   const expected = JSON.parse(manifest);
@@ -59,16 +72,13 @@ export async function verifyPages({
     assert.ok(res.ok && ['*', origin].includes(res.headers.get('access-control-allow-origin')),
       'HTTP or CORS error at ' + path);
     const received = Buffer.from(await res.arrayBuffer());
-    // #1419: retries may expose a release older than the last receipt.
-    // Inspect both manifest reads and any rollback checks, without changing
-    // the byte comparison, retry budget or publication decision.
-    if (path === 'manifest.json' && onExpiredManifest && !manifest.equals(received)) {
-      let snapshot;
-      try { snapshot = JSON.parse(received); } catch {}
-      if (snapshot?.schemaVersion === 1 && snapshot.mode === 'snapshot' &&
-          typeof snapshot.statusCoverageAt === 'string') {
-        const ageMs = now() - Date.parse(snapshot.statusCoverageAt);
-        if (Number.isSafeInteger(ageMs) && ageMs >= 600_000) onExpiredManifest(ageMs);
+    // #1419 and #1422: a retry can expose data older than the last receipt.
+    // Do not change the retry budget, byte checks or publication decision.
+    if (onExpiredPublic && (path === 'manifest.json' || registries.includes(path))) {
+      const coverage = publicCoverage(path, received);
+      if (typeof coverage === 'string') {
+        const ageMs = now() - Date.parse(coverage);
+        if (Number.isSafeInteger(ageMs) && ageMs >= 600_000) onExpiredPublic(ageMs, path);
       }
     }
     return received;
@@ -164,13 +174,13 @@ export async function verifyPages({
 export async function verifyPublication(options, output = process.env.GITHUB_OUTPUT, envFile) {
   let expiredAgeMs = 0;
   try {
-    const generatedAt = await verifyPages({...options, onExpiredManifest(ageMs) {
+    const generatedAt = await verifyPages({...options, onExpiredPublic(ageMs, path) {
       expiredAgeMs = Math.max(expiredAgeMs, ageMs);
-      console.warn('EV expired public manifest', JSON.stringify({ageMs}));
+      console.warn('EV expired public coverage', JSON.stringify({path, ageMs}));
     }});
     // Send only a validated number to the receipt step of this deploy job.
     if (expiredAgeMs && envFile) {
-      await appendFile(envFile, 'EV_EXPIRED_MANIFEST_AGE_MS=' + expiredAgeMs + '\n');
+      await appendFile(envFile, 'EV_EXPIRED_PUBLIC_AGE_MS=' + expiredAgeMs + '\n');
     }
     return generatedAt;
   } catch (error) {
