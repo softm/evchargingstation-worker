@@ -106,9 +106,9 @@ class StandbyTests(unittest.TestCase):
                 self.assertEqual(module.yield_runner(path, dict(env, **patch), now, probe), expected)
                 self.assertEqual(probe.call_count, int(expected or ready))
                 self.assertEqual(path.read_bytes(), initial)
-            for age in (209, 420, 600, 601):
+            for age in (149, 420, 600, 601):
                 check(age, False)
-            for age in (210, 280, 301, 419):
+            for age in (150, 175, 209, 210, 280, 301, 419):
                 check(age, True)
                 check(age, False, ready=True)
             check(250, True, EVENT='schedule', GITHUB_ACTOR='owner')
@@ -118,3 +118,27 @@ class StandbyTests(unittest.TestCase):
                 check(250, False, **{k:v})
             shard.unlink()
             check(250, False)
+
+
+    def test_healthy_early_runner_must_wait_and_recheck(self):
+        from datetime import timedelta
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'manifest.json'
+            (path.parent/'11.json').write_text('{}')
+            now=datetime.now(timezone.utc).replace(microsecond=0)
+            def write(age):
+                path.write_text(json.dumps(dict(mode='snapshot',generatedAt=now.isoformat(),
+                    statusCoverageAt=(now-timedelta(seconds=age)).isoformat(),
+                    totalStations=1,regions=[dict(path='11.json')])))
+            for age in (149,150,187,209,210,299,300,301):
+                calls=[]
+                write(age)
+                def advance(seconds):
+                    calls.append(seconds)
+                    write(age+seconds)
+                result=module.can_reuse(path,now,wait_near_expiry=True,sleep=advance,automatic=True)
+                self.assertEqual(calls,[301-age] if 150<=age<=300 else [])
+                self.assertEqual(result,age<150)
+            write(160)
+            self.assertTrue(module.can_reuse(path,now,wait_near_expiry=True,automatic=True,
+                                             sleep=lambda _:write(1)))
