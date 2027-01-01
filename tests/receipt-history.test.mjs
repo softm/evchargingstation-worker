@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {retainReceipts, verifyReceipts, extendComparison, requireDay} from '../scripts/gate.mjs';
+import {freshness, retainReceipts, verifyReceipts, extendComparison, requireDay} from '../scripts/gate.mjs';
 
 function append(rows,i,event='schedule',patch={}){
   const coverage=new Date(Date.UTC(2026,11,28,0,i*5)).toISOString();
@@ -41,4 +41,33 @@ test('legacy cache, retry, bad publication, ledger and timestamp cannot manufact
     assert.throws(()=>verifyReceipts(append(rows,6,'workflow_dispatch')));
   }
   assert.deepEqual(append(three,5).map(r=>r.run),['2','4','5']);
+});
+
+test('freshness requires a day of real verified publications, independent of comparison',()=>{
+  const start=Date.parse('2027-01-01T00:00:00Z');
+  const item=i=>({run:String(i),coverage:new Date(start+i*300000).toISOString(),
+    published:true,originCalls:2,outcome:'success',comparison:{ok:false}});
+  let prev;
+  for(let i=0;i<=288;i++){
+    const row=item(i);
+    row.freshness=freshness(row,prev,start+i*300000+160000,'rev');
+    assert.equal(row.freshness.count,i+1);
+    assert.equal(row.freshness.elapsedMs,i*300000);
+    prev=row;
+  }
+  assert.equal(prev.freshness.maxAgeMs,460000);
+  assert.equal(prev.freshness.maxGapMs,300000);
+  const last=Date.parse(prev.coverage);
+  const next=item(289);
+  const verify=(time,patch={},rev='rev')=>freshness({...next,...patch},prev,last+time,rev);
+  assert.equal(verify(599999).count,290);
+  assert.equal(verify(600000).expired,true);
+  assert.equal(verify(600001).count,1);
+  assert.equal(verify(600001).elapsedMs,0);
+  assert.equal(verify(500000,{},'new').count,1);
+  assert.equal(verify(500000,{run:prev.run}).count,1);
+  assert.equal(verify(900000),null);
+  for(const patch of [{published:false},{originCalls:0},{outcome:'failure'},{coverage:'invalid'}])
+    assert.equal(verify(500000,patch),null);
+  assert.equal(freshness(next,undefined,last+500000,'rev').count,1);
 });

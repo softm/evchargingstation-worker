@@ -24,12 +24,12 @@ class ConnectDeadlineTests(unittest.TestCase):
         # The original failure remains too late for a delta.
         self.assertEqual(self.dispatch_age('2026-12-31T20:20:44.811532Z', 594), 654)
 
-    def test_each_window_expires_before_reuse(self):
+    def test_immediate_rotation_only_in_early_window(self):
         for age in range(300, 600):
             stamp = datetime.fromtimestamp(self.epoch + age, datetime.fromisoformat(self.base).tzinfo)
             dispatch = self.dispatch_age(stamp.isoformat(), age)
             if age < 465:
-                self.assertEqual(dispatch, 465)
+                self.assertEqual(dispatch, age)
             elif age <= 480:
                 self.assertEqual(dispatch, 515)
             elif age < 540:
@@ -43,7 +43,7 @@ class ConnectDeadlineTests(unittest.TestCase):
         self.assertEqual(self.dispatch_age('2026-12-31T20:15:59Z', 305), 580)
 
     def test_yield_to_pending_schedule_in_both_windows(self):
-        for failure, setup, wait in [('20:18:10', 440, 25), ('20:19:10', 505, 35)]:
+        for failure, setup, wait in [('20:18:10', 440, 0), ('20:19:10', 505, 35)]:
             for other in (True, False):
                 response = b'{"workflow_runs":[{"id":17,"status":"in_progress"}]}'
                 if other:
@@ -54,7 +54,7 @@ class ConnectDeadlineTests(unittest.TestCase):
                                    api=api, retry=True, prior_failure=True,
                                    failed_at='2026-12-31T'+failure+'Z',
                                    retry_coverage=self.base, connect_exhausted=True)
-                sleep.assert_called_once_with(wait)
+                self.assertEqual([c.args[0] for c in sleep.call_args_list], [wait] if wait else [])
                 self.assertEqual(api.call_count, 2 if other else 3)
                 self.assertEqual(result, 'another run pending' if other else 'requested')
                 if not other:
@@ -77,7 +77,7 @@ class ConnectDeadlineTests(unittest.TestCase):
             self.assertEqual(retry_due(epoch+age+12, when(age), False, coverage,
                                        connect_exhausted=exhausted)-epoch-25, expected)
         # Replay #1134 through #1136 with 8 seconds saved per runner.
-        for failed, ready, prior, dispatch in [(329,341,False,341), (402,454,True,465),
+        for failed, ready, prior, dispatch in [(329,341,False,341), (402,454,True,454),
                                                 (523,540,True,540)]:
             self.assertEqual(retry_due(epoch+ready, when(failed), prior, base,
                                        connect_exhausted=True)-epoch-25, dispatch)
@@ -89,3 +89,19 @@ class ConnectDeadlineTests(unittest.TestCase):
                                    connect_exhausted=True), 'another run pending')
         sleep.assert_not_called()
         self.assertEqual(api.call_count, 2)
+
+    def test_checkpoint_unchanged_even_after_multiple_rotations(self):
+        # #1245-1247: allow 30s per failed standby incl. two TLS timeouts,
+        # setup and handoff. Healthy runner gets 180s to publish after start.
+        for age in [150, 210, 240, 270, 300, 330]:
+            api = Mock(side_effect=[b'{"state":"active"}',
+                b'{"workflow_runs":[{"id":17,"status":"in_progress"}]}', b''])
+            waits = []
+            result = successor(self.base, 17, now=lambda: self.epoch+age,
+                               api=api, sleep=waits.append, standby=True)
+            self.assertEqual(result, 'requested')
+            self.assertEqual(waits, [210-age] if age < 210 else [])
+            self.assertIn('inputs[due_epoch]='+str(self.epoch+300), api.call_args.args)
+            self.assertIn('inputs[network_retry]=false', api.call_args.args)
+            self.assertLess(max(301, age + sum(waits) + 25) + 180, 600)
+        self.assertEqual(self.dispatch_age('2026-12-31T20:17:23Z', 392), 392)

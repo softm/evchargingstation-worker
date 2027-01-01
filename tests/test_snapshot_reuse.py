@@ -70,3 +70,51 @@ class SnapshotReuseTest(unittest.TestCase):
             self.assertTrue(module.can_reuse(path,now,wait_near_expiry=True,sleep=lambda _:update(1)))
             update(293)
             self.assertTrue(module.can_reuse(path,now,sleep=lambda _:self.fail('push should not wait')))
+
+
+class StandbyTests(unittest.TestCase):
+    def test_tls_only_and_two_confirmed_timeouts(self):
+        from unittest.mock import Mock, call
+        for errors, expected, n in [
+                ([None], True, 1), ([TimeoutError(), None], True, 2),
+                ([TimeoutError(), TimeoutError()], False, 2), ([OSError()], True, 1)]:
+            factory = Mock()
+            conn = factory.return_value
+            conn.connect.side_effect = errors
+            self.assertEqual(module.transport_ready(factory), expected)
+            self.assertEqual(factory.call_args_list, [call('apis.data.go.kr', timeout=3)] * n)
+            self.assertEqual(conn.close.call_count, n)
+            conn.request.assert_not_called()
+
+    def test_automatic_only_bounded_rotation(self):
+        from datetime import timedelta
+        from unittest.mock import Mock
+        env = dict(GITHUB_REPOSITORY='softm/evchargingstation-worker', GITHUB_REF='refs/heads/main',
+                   GITHUB_RUN_ATTEMPT='1', MODE='auto', OWNER='actions', HANDOFF='complete',
+                   KEY_READY='true', EVENT='workflow_dispatch', GITHUB_ACTOR='github-actions[bot]')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'manifest.json'
+            shard = path.parent / '11.json'
+            shard.write_text('{}')
+            base = datetime(2027, 1, 1, tzinfo=timezone.utc)
+            path.write_text(json.dumps(dict(mode='snapshot', generatedAt=base.isoformat(),
+                statusCoverageAt=base.isoformat(),totalStations=1,regions=[dict(path='11.json')])))
+            initial = path.read_bytes()
+            def check(age, expected, ready=False, **patch):
+                probe = Mock(return_value=ready)
+                now = base + timedelta(seconds=age)
+                self.assertEqual(module.yield_runner(path, dict(env, **patch), now, probe), expected)
+                self.assertEqual(probe.call_count, int(expected or ready))
+                self.assertEqual(path.read_bytes(), initial)
+            for age in (209, 420, 600, 601):
+                check(age, False)
+            for age in (210, 280, 301, 419):
+                check(age, True)
+                check(age, False, ready=True)
+            check(250, True, EVENT='schedule', GITHUB_ACTOR='owner')
+            for k,v in [('EVENT','push'),('GITHUB_ACTOR','manual'),('MODE','full'),
+                        ('KEY_READY','false'),('OWNER','cron'),('HANDOFF',''),
+                        ('GITHUB_REF','refs/heads/dev'),('GITHUB_RUN_ATTEMPT','2')]:
+                check(250, False, **{k:v})
+            shard.unlink()
+            check(250, False)

@@ -7,6 +7,9 @@ import time
 
 PERIOD = 300
 LEAD = 25  # checkout/cache restore. The receiver enforces the actual 5 minute floor.
+# The receiver waits for age >300 before collecting. Give it the whole
+# 210..300s standby window for transport checks and replacement runners.
+STANDBY_LEAD = 90
 REPO = 'softm/evchargingstation-worker'
 WORKFLOW = 'repos/'+REPO+'/actions/workflows/collect-and-deploy.yml'
 
@@ -98,12 +101,14 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_s
                 # #1114 spent 49s waiting after three first-page connection
                 # timeouts, leaving no room for another runner after #1115.
                 # Allow 75s for runner startup, three timeouts and ledger save.
-                # Each dispatch is at or beyond the exclusive failure cutoff,
-                # so this checkpoint cannot re-enter the same retry window.
                 if connect_exhausted:
                     early = target - 75
                     if covered + PERIOD <= failed < early and current <= target - LEAD:
-                        return max(current, early) + LEAD
+                        # #1246: waiting until +465 left no time for the Pages
+                        # build. Each eligible failure consumes a full set of
+                        # connect timeouts and a saved ledger. No fast retry
+                        # outside this bounded window.
+                        return current + LEAD
                     # Preserve the earlier ordinary dispatch at +515s for
                     # failures in the remainder of the original 5–8m band.
                     if early <= failed <= target - 60 and current <= target - LEAD:
@@ -136,7 +141,7 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_s
 
 def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False,
               prior_failure=False, failed_at=None, retry_coverage=None, minute_five=False,
-              recovery_seconds=None, connect_exhausted=False):
+              recovery_seconds=None, connect_exhausted=False, standby=False):
     if retry:
         due=retry_due(int(now()), failed_at, prior_failure, retry_coverage, recovery_seconds,
                       connect_exhausted)
@@ -145,7 +150,10 @@ def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=F
         if stamp.tzinfo is None or stamp.timestamp()>now()+5:
             raise ValueError('Invalid coverage clock')
         due=int(stamp.timestamp())+PERIOD
-    delay=max(0,due-LEAD-int(now()))
+    # Retry due times already include the normal LEAD. Never advance them
+    # by the standby allowance. No second workflow or parallel writer.
+    lead = STANDBY_LEAD if standby and not retry else LEAD
+    delay=max(0,due-lead-int(now()))
     print('Next collection UTC',dt.datetime.fromtimestamp(due,dt.timezone.utc).isoformat(),
           'wait seconds',delay,flush=True)
     if delay: sleep(delay)
@@ -173,6 +181,7 @@ if __name__=='__main__':
         raise SystemExit('Wrong deployment target')
     print('Successor:',successor(
         os.environ['COVERAGE'],int(os.environ['GITHUB_RUN_ID']),
+        standby=True,
         minute_five=os.environ.get('RETRY_MINUTE_FIVE')=='true',
         retry=os.environ.get('NETWORK_RETRY')=='true',
         prior_failure=os.environ.get('PRIOR_FAILURE')=='true',

@@ -1,5 +1,8 @@
 """Exit zero only when a code-only push can safely reuse recent status data."""
 import json
+import os
+from http.client import HTTPSConnection
+from urllib.parse import urlsplit
 import sys
 import time
 from datetime import datetime, timezone
@@ -44,8 +47,61 @@ def push_mode(path, now=None):
     return 'idle' if age >= 210 else 'skip'
 
 
+def transport_ready(connect=HTTPSConnection):
+    # No HTTP request, key, query string, or response body. Test the same
+    # host as the collector with certificate verification enabled.
+    from server.client import API_BASE
+    for attempt in (1, 2):
+        conn = connect(urlsplit(API_BASE).hostname, timeout=3)
+        try:
+            conn.connect()
+            return True
+        except TimeoutError:
+            print('EV preflight connect timeout', attempt, flush=True)
+        except OSError:
+            # Only repeated setup timeouts are a proven rotation signal.
+            return True
+        finally:
+            conn.close()
+    return False
+
+
+def yield_runner(path, env, now=None, probe=transport_ready):
+    # Only the automatic, serialized production path interprets exit 0 as
+    # idle. A push may interpret it as permission to republish old bytes.
+    if not (env.get('GITHUB_REPOSITORY') == 'softm/evchargingstation-worker'
+            and env.get('GITHUB_REF') == 'refs/heads/main'
+            and env.get('GITHUB_RUN_ATTEMPT') == '1'
+            and env.get('MODE') == 'auto' and env.get('OWNER', '') in ('', 'actions')
+            and env.get('HANDOFF') and env.get('KEY_READY') == 'true'
+            and (env.get('EVENT') == 'schedule' or (env.get('EVENT') == 'workflow_dispatch'
+                 and env.get('GITHUB_ACTOR') == 'github-actions[bot]'))):
+        return False
+    try:
+        manifest = json.loads(path.read_text())
+        stamp = datetime.fromisoformat(manifest['statusCoverageAt'])
+        age = ((now or datetime.now(timezone.utc)) - stamp).total_seconds()
+        # Stop rotating by +420 to reserve 180s for a real attempt, build
+        # and verification. Never suppress a required cold start.
+        if not (210 <= age < 420 and manifest.get('mode') == 'snapshot'
+                and manifest.get('totalStations', 0) > 0 and manifest.get('regions')
+                and all((path.parent / r['path']).is_file() for r in manifest['regions'])):
+            return False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+    if probe():
+        return False
+    print('::warning::EV standby rotation after 2 connect timeouts; no collection or publication',
+          'coverage', stamp.isoformat(), 'age', int(age), flush=True)
+    return True
+
+
 if __name__ == '__main__':
     if '--push-mode' in sys.argv[2:]:
         print(push_mode(Path(sys.argv[1])))
         sys.exit(0)
+    if '--wait-near-expiry' in sys.argv[2:]:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        if yield_runner(Path(sys.argv[1]), os.environ):
+            sys.exit(0)  # idle -> clock -> one successor, never a receipt
     sys.exit(0 if can_reuse(Path(sys.argv[1]), wait_near_expiry="--wait-near-expiry" in sys.argv[2:]) else 1)
