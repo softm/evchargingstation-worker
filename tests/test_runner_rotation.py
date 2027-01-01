@@ -14,6 +14,7 @@ from server.client import CollectionError
 
 class Rotation(TestCase):
     def simulate(self, failures, corrupt=False, exhausted=(), regressed=0, conflicts=0, missed=()):
+        start = datetime.fromisoformat(day.DATES[0]).replace(hour=day.START_HOUR, tzinfo=day.KST)
         seen = []
         def observe(ctx, slot, *_):
             seen.append(slot)
@@ -35,9 +36,9 @@ class Rotation(TestCase):
                 GITHUB_RUN_ATTEMPT='1', GITHUB_SHA='abc', GITHUB_RUN_ID='123',
                 GITHUB_OUTPUT='output', DAY_LIMIT='30000', DATA_GO_KR_SERVICE_KEY='test')), \
                 patch.object(day, 'initial', return_value=dict(
-                    coverage='2026-12-31T17:00:00Z', samples=[], rows={}, baseRegressions=regressed,
+                    coverage=start.isoformat(), samples=[], rows={}, baseRegressions=regressed,
                     baseConflicts=conflicts, run='123', sha='abc', generation='base')), \
-                patch.object(day.time, 'time', return_value=1798736400), patch.object(day, 'sample', observe), redirect_stdout(io.StringIO()):
+                patch.object(day.time, 'time', return_value=start.timestamp()), patch.object(day, 'sample', observe), redirect_stdout(io.StringIO()):
             old = os.getcwd()
             try:
                 os.chdir(tmp)
