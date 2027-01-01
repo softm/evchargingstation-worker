@@ -230,3 +230,53 @@ test('1201: strictly older attempt metadata may preserve cadence, never a public
     if (mode === 'corrupt-registry') assert.ok(!f.calls.includes('collection-attempt.json'));
   }
 });
+
+import {retainReceipts} from '../scripts/gate.mjs';
+
+test('1419: an expired public response breaks continuity even when the next retry succeeds', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ev-1419-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const envFile = join(dir, 'env');
+  const original = process.env;
+  t.after(() => { process.env = original; });
+  const start = Date.parse('2027-01-01T18:52:35.573Z');
+  const expected = {...JSON.parse(current), schemaVersion:1, mode:'snapshot',
+    generatedAt:'2027-01-01T18:50:51Z', statusCoverageAt:'2027-01-01T18:50:17Z', totalStations:101917};
+  const prior = {...expected, generatedAt:'2027-01-01T18:45:38Z', statusCoverageAt:'2027-01-01T18:45:09Z'};
+  const previous = {published:true, outcome:'success', run:'1418', coverage:prior.statusCoverageAt,
+    freshness:{revision:'rev', count:54, since:1798812742215, verifiedMs:Date.parse('2027-01-01T18:47:26.600Z'),
+      maxGapMs:438000, maxAgeMs:575917}};
+  for (const age of [768573, 599999, 600000]) {
+    await writeFile(envFile, '');
+    const f = fixture((path, elapsed) => {
+      if (path !== 'manifest.json') return;
+      if (elapsed < 15000) return JSON.stringify(prior);
+      if (elapsed === 15000) return JSON.stringify({...prior, generatedAt:'2027-01-01T18:40:47Z',
+        statusCoverageAt:new Date(start + elapsed - age).toISOString()});
+      return JSON.stringify(expected);
+    });
+    const read = f.options.read;
+    f.options.read = path => path === 'manifest.json' ? Buffer.from(JSON.stringify(expected)) : read(path);
+    f.options.now = () => start + f.elapsed();
+    assert.equal(await verifyPublication(f.options, undefined, envFile), expected.generatedAt);
+    assert.equal(f.calls.at(-1), 'manifest.json');
+    const env = (await readFile(envFile, 'utf8')).trim();
+    process.env = {...original, GITHUB_JOB:'deploy', GITHUB_RUN_ID:'1419', GITHUB_SHA:'rev'};
+    delete process.env.EV_EXPIRED_MANIFEST_AGE_MS;
+    if (env) {
+      const [key, value] = env.split('=');
+      process.env[key] = value;
+    }
+    const verified = Date.parse('2027-01-01T18:53:07.908Z');
+    const row = {run:'1419', coverage:expected.statusCoverageAt, outcome:'success', published:true,
+      originCalls:2, event:'workflow_dispatch'};
+    const summary = retainReceipts([previous], row, verified).at(-1).freshness;
+    const expired = age >= 600000;
+    assert.equal(summary.ageMs, 478908);
+    assert.equal(summary.gapMs, 308000);
+    assert.equal(summary.expired, expired);
+    assert.equal(summary.count, expired ? 1 : 55);
+    assert.equal(summary.since, expired ? verified : previous.freshness.since);
+    assert.equal(summary.expiredManifestAgeMs, expired ? age : undefined);
+  }
+});
