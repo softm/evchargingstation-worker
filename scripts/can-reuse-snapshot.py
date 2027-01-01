@@ -8,8 +8,14 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.next_collection import PERIOD, STANDBY_LEAD
 
-def reusable_age(path, now=None, *, wait_near_expiry=False, sleep=time.sleep):
+STANDBY_AGE = PERIOD - STANDBY_LEAD
+
+
+def reusable_age(path, now=None, *, wait_near_expiry=False, sleep=time.sleep, automatic=False):
     try:
         manifest = json.loads(path.read_text())
         raw = manifest.get('statusCoverageAt')
@@ -18,10 +24,11 @@ def reusable_age(path, now=None, *, wait_near_expiry=False, sleep=time.sleep):
         coverage = datetime.fromisoformat(raw.replace('Z', '+00:00'))
         current = now or datetime.now(timezone.utc)
         age = (current - coverage).total_seconds()
-        if wait_near_expiry and 210 <= age <= 300:
+        start = STANDBY_AGE if automatic else 210
+        if wait_near_expiry and start <= age <= PERIOD:
             # The public CDN may trail the private ledger by seconds. Wait
             # inside the same serialized job and recheck the local checkpoint.
-            delay = 301 - int(age)
+            delay = PERIOD + 1 - int(age)
             print("Waiting for the 5-minute checkpoint (seconds)", delay, flush=True)
             sleep(delay)
             return reusable_age(path)
@@ -34,8 +41,8 @@ def reusable_age(path, now=None, *, wait_near_expiry=False, sleep=time.sleep):
     return None
 
 
-def can_reuse(path, now=None, *, wait_near_expiry=False, sleep=time.sleep):
-    return reusable_age(path, now, wait_near_expiry=wait_near_expiry, sleep=sleep) is not None
+def can_reuse(path, now=None, *, wait_near_expiry=False, sleep=time.sleep, automatic=False):
+    return reusable_age(path, now, wait_near_expiry=wait_near_expiry, sleep=sleep, automatic=automatic) is not None
 
 
 def push_mode(path, now=None):
@@ -100,7 +107,7 @@ def yield_runner(path, env, now=None, probe=transport_ready):
         age = ((now or datetime.now(timezone.utc)) - stamp).total_seconds()
         # Stop rotating by +420 to reserve 180s for a real attempt, build
         # and verification. Never suppress a required cold start.
-        if not (210 <= age < 420 and manifest.get('mode') == 'snapshot'
+        if not (STANDBY_AGE <= age < 420 and manifest.get('mode') == 'snapshot'
                 and manifest.get('totalStations', 0) > 0 and manifest.get('regions')
                 and all((path.parent / r['path']).is_file() for r in manifest['regions'])):
             return False
@@ -120,7 +127,10 @@ if __name__ == '__main__':
         print(push_mode(Path(sys.argv[1])))
         sys.exit(0)
     if '--wait-near-expiry' in sys.argv[2:]:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         if yield_runner(Path(sys.argv[1]), os.environ):
             sys.exit(0)  # idle -> clock -> one successor, never a receipt
-    sys.exit(0 if can_reuse(Path(sys.argv[1]), wait_near_expiry="--wait-near-expiry" in sys.argv[2:]) else 1)
+    automatic = (os.getenv('EVENT') == 'schedule' or
+                 (os.getenv('EVENT') == 'workflow_dispatch' and
+                  os.getenv('GITHUB_ACTOR') == 'github-actions[bot]'))
+    sys.exit(0 if can_reuse(Path(sys.argv[1]), automatic=automatic,
+                            wait_near_expiry="--wait-near-expiry" in sys.argv[2:]) else 1)

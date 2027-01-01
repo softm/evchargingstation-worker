@@ -8,8 +8,12 @@ import time
 PERIOD = 300
 LEAD = 25  # checkout/cache restore. The receiver enforces the actual 5 minute floor.
 # The receiver waits for age >300 before collecting. Give it the whole
-# 210..300s standby window for transport checks and replacement runners.
-STANDBY_LEAD = 90
+# 150..300s standby window for transport checks and replacement runners.
+# #1476-1481: six runners failed their TLS probes in succession.
+# Start probing after 150s, or immediately after a later verified deploy.
+# Keep publication repair eligibility independent of this setup allowance.
+STANDBY_LEAD = 150
+REPAIR_LEAD = 90
 REPO = 'softm/evchargingstation-worker'
 WORKFLOW = 'repos/'+REPO+'/actions/workflows/collect-and-deploy.yml'
 
@@ -158,7 +162,7 @@ def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=F
     # Production only. First failure hands off immediately after accounting.
     # An early publication repair can rebuild the same validated release once.
     # Never change the checkpoint or start a second feed.
-    repair = repair_publication and not retry and due-int(now()) > STANDBY_LEAD
+    repair = repair_publication and not retry and due-int(now()) > REPAIR_LEAD
     immediate = repair or (standby and retry and not prior_failure)
     delay=0 if immediate else max(0,due-lead-int(now()))
     if immediate:

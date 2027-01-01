@@ -93,15 +93,38 @@ class ConnectDeadlineTests(unittest.TestCase):
     def test_checkpoint_unchanged_even_after_multiple_rotations(self):
         # #1245-1247: allow 30s per failed standby incl. two TLS timeouts,
         # setup and handoff. Healthy runner gets 180s to publish after start.
-        for age in [150, 210, 240, 270, 300, 330]:
+        for age in [120, 149, 150, 210, 240, 270, 300, 330]:
             api = Mock(side_effect=[b'{"state":"active"}',
                 b'{"workflow_runs":[{"id":17,"status":"in_progress"}]}', b''])
             waits = []
             result = successor(self.base, 17, now=lambda: self.epoch+age,
                                api=api, sleep=waits.append, standby=True)
             self.assertEqual(result, 'requested')
-            self.assertEqual(waits, [210-age] if age < 210 else [])
+            self.assertEqual(waits, [150-age] if age < 150 else [])
             self.assertIn('inputs[due_epoch]='+str(self.epoch+300), api.call_args.args)
             self.assertIn('inputs[network_retry]=false', api.call_args.args)
             self.assertLess(max(301, age + sum(waits) + 25) + 180, 600)
         self.assertEqual(self.dispatch_age('2026-12-31T20:17:23Z', 392), 392)
+
+
+    def test_preflight_replays_without_early_provider_calls(self):
+        # Start age, measured dispatch sleep, observed collection or runner age.
+        # #1288 -> #1291, #1364 -> #1371, #1475 -> #1482 runner after six rotations.
+        for age, old_wait, behind in [(171,39,361),(130,80,438),(187,23,425)]:
+            api = Mock(side_effect=[b'{"state":"active"}',
+                b'{"workflow_runs":[{"id":17,"status":"in_progress"}]}', b''])
+            waits = []
+            successor(self.base,17,now=lambda:self.epoch+age,api=api,
+                      sleep=waits.append,standby=True)
+            saved = old_wait - sum(waits)
+            self.assertEqual(saved,min(60,old_wait))
+            self.assertIn('inputs[due_epoch]='+str(self.epoch+300),api.call_args.args)
+            self.assertEqual(api.call_count,3)
+            self.assertLess(max(301,behind-saved),behind)
+
+    def test_earlier_probe_does_not_narrow_publication_repair(self):
+        api=Mock(side_effect=[b'{"state":"active"}',
+            b'{"workflow_runs":[{"id":17,"status":"in_progress"}]}',b''])
+        successor(self.base,17,now=lambda:self.epoch+160,api=api,
+                  sleep=self.fail,standby=True,repair_publication=True)
+        self.assertIn('inputs[collection_mode]=skip',api.call_args.args)
