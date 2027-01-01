@@ -22,7 +22,38 @@ export function checkTransition(env){
 // needed for comparison continuity, even if it came from a dispatch.
 const scheduled = rows => rows.filter(row=>row.event==='schedule').slice(-3);
 
+// Measure the last *confirmed* data seen until the replacement is verified.
+// Do not use the private collection cache, the Actions result or the comparison
+// gate as proof of publication. Log only bounded counters, never station data.
+export function freshness(row, previous, verifiedMs, revision){
+  const coverage=Date.parse(row.coverage);
+  if(row.published!==true || row.outcome!=='success' || !(row.originCalls>0) ||
+     !Number.isFinite(coverage) || !Number.isSafeInteger(verifiedMs) || verifiedMs<coverage ||
+     verifiedMs-coverage>=600000 || !revision) return null;
+  const prior=previous?.freshness;
+  const last=Date.parse(previous?.coverage);
+  const comparable=previous?.published===true && previous.outcome==='success' &&
+    previous.run!==row.run && last<coverage && prior?.revision===revision &&
+    Number.isSafeInteger(prior.since) && prior.since<=prior.verifiedMs &&
+    last<=prior.verifiedMs && prior.verifiedMs<verifiedMs &&
+    Number.isSafeInteger(prior.count) && prior.count>0;
+  const ageMs=comparable ? verifiedMs-last : null;
+  const continuous=comparable && ageMs<600000;
+  const since=continuous ? prior.since : verifiedMs;
+  return {revision, verifiedMs, since, elapsedMs:verifiedMs-since,
+    count:continuous ? prior.count+1 : 1,
+    gapMs:comparable ? coverage-last : null, ageMs,
+    maxGapMs:continuous ? Math.max(prior.maxGapMs,coverage-last) : 0,
+    maxAgeMs:continuous ? Math.max(prior.maxAgeMs,ageMs) : 0,
+    expired:comparable && !continuous};
+}
+
 export function retainReceipts(rows,row){
+  if(process.env.GITHUB_JOB==='deploy' && process.env.GITHUB_RUN_ID===row.run){
+    const summary=freshness(row,rows.at(-1),Date.now(),process.env.GITHUB_SHA);
+    console.log('EV verified freshness',JSON.stringify(summary));
+    row={...row,freshness:summary};
+  }
   const recent=scheduled([...rows.filter(x=>x.run!==row.run),row]);
   return row.event==='schedule' ? recent : [...recent,row];
 }
