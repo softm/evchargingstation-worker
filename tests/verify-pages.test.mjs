@@ -182,3 +182,51 @@ test('confirmed receipt digests bind each verified path to its own bytes', async
     assert.equal(hash, createHash('sha256').update(path).digest('hex'));
   }
 });
+
+test('1201: strictly older attempt metadata may preserve cadence, never a publication receipt', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ev-1201-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const output = join(dir, 'out');
+  const expected = {...JSON.parse(current), schemaVersion:1, mode:'snapshot',
+    generatedAt:'2027-01-01T02:58:43Z', statusCoverageAt:'2027-01-01T02:58:10Z'};
+  const attempt = {schemaVersion:1, status:'success', code:null, attemptedAt:'2027-01-01T02:59:02.188641Z'};
+  const older = {...attempt, attemptedAt:'2026-12-31T05:54:12.123456Z'};
+  const start = Date.parse('2027-01-01T03:00:27.801Z');
+  const stop = Date.parse('2027-01-01T03:02:30Z');
+  for (const mode of ['lag','old-error','converged','same-time','after-coverage','future','corrupt',
+      'unknown','bad-code','bad-date','rollback','corrupt-registry','cors','no-cutoff','bad-local','expired']) {
+    await writeFile(output, '');
+    const prior = mode === 'same-time' ? {...attempt, status:'error', code:'NETWORK_ERROR'}
+      : mode === 'future' ? {...older, attemptedAt:'2027-01-01T03:05:00Z'}
+      : mode === 'after-coverage' ? {...older, attemptedAt:'2027-01-01T02:58:30Z'}
+      : mode === 'bad-date' ? {...older, attemptedAt:'2026-11-31T05:54:12Z'}
+      : mode === 'unknown' ? {...older, extra:1}
+      : mode === 'bad-code' ? {...older, status:'error', code:'invalid'}
+      : mode === 'old-error' ? {...older, status:'error', code:'NETWORK_ERROR'} : older;
+    const local = mode === 'bad-local' ? {...attempt, attemptedAt:'2027-01-01T02:00:00Z'} : attempt;
+    const f = fixture((path, elapsed, calls) => {
+      if (path === 'manifest.json') return mode === 'rollback' && calls.length > 1 ? old : JSON.stringify(expected);
+      if (mode === 'corrupt-registry' && path === 'status-v1/ff.json') return 'corrupt';
+      if (path !== 'collection-attempt.json') return;
+      if (mode === 'cors') return new Response(JSON.stringify(older));
+      if (mode === 'corrupt') return 'not json';
+      return JSON.stringify(mode === 'converged' && elapsed >= 45000 ? local : prior);
+    });
+    const read = f.options.read;
+    f.options.read = path => path === 'manifest.json' ? Buffer.from(JSON.stringify(expected))
+      : path === 'collection-attempt.json' ? Buffer.from(JSON.stringify(local)) : read(path);
+    f.options.now = () => start + f.elapsed();
+    if (mode !== 'no-cutoff') f.options.staleUntil = mode === 'expired' ? start-1 : stop;
+    const result = verifyPublication(f.options, output);
+    if (mode === 'converged') assert.equal(await result, expected.generatedAt);
+    else await assert.rejects(result, /Different data|HTTP or CORS/);
+    const recoverable = ['lag','old-error','expired'].includes(mode);
+    assert.equal(await readFile(output,'utf8'), recoverable ? 'stale_pages=true\n' : '', mode);
+    if (recoverable) {
+      assert.equal(f.calls.at(-1), 'manifest.json');
+      assert.ok(f.calls.indexOf('status-v1/ff.json') < f.calls.indexOf('collection-attempt.json'));
+      assert.ok(start + f.elapsed() <= Math.max(start, stop));
+    }
+    if (mode === 'corrupt-registry') assert.ok(!f.calls.includes('collection-attempt.json'));
+  }
+});
