@@ -69,6 +69,7 @@ class CollectionError(Exception):
         self.code = code
         self.message = message
         self.retryable = retryable
+        self.http_status = None
         super().__init__(f"{code}: {message}")
 
 
@@ -501,6 +502,7 @@ class OpenDataClient:
                 if trace is not None:
                     trace.update(kind="http", status=error.code)
                 failure = CollectionError("HTTP_ERROR", f"공공데이터 서버가 HTTP {int(error.code)} 오류를 반환했습니다.", retryable=error.code == 429 or 500 <= error.code < 600)
+                failure.http_status = error.code
                 try:
                     with error:
                         error_payload = error.read(MAX_ERROR_RESPONSE_BYTES + 1)

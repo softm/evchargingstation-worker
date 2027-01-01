@@ -53,9 +53,10 @@ def retry_outputs(result, prior_failure):
     if result.get('status') != 'error':
         return {}
     # Never reuse a partial page from either inventory or status collection.
-    # Allow one fresh auto run at normal backoff; do not chain inventory retries.
-    if result.get('code') in ('INCONSISTENT_PAGES', 'INCOMPLETE_PAGE') and not prior_failure:
-        return {'retry': 'true', 'inventory_retry': 'true'}
+    # Allow one fresh run for a broken batch or temporary provider error.
+    if result.get('code') in ('INCONSISTENT_PAGES', 'INCOMPLETE_PAGE', 'PAGE_MISMATCH',
+                              'TEMPORARY_PROVIDER_ERROR') and not prior_failure:
+        return {'retry': 'true'}
     if result.get('code') != 'NETWORK_ERROR':
         return {}
     outputs = {'retry': 'true'}
@@ -141,7 +142,8 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_s
 
 def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False,
               prior_failure=False, failed_at=None, retry_coverage=None, minute_five=False,
-              recovery_seconds=None, connect_exhausted=False, standby=False):
+              recovery_seconds=None, connect_exhausted=False, standby=False,
+              repair_publication=False):
     if retry:
         due=retry_due(int(now()), failed_at, prior_failure, retry_coverage, recovery_seconds,
                       connect_exhausted)
@@ -153,7 +155,14 @@ def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=F
     # Retry due times already include the normal LEAD. Never advance them
     # by the standby allowance. No second workflow or parallel writer.
     lead = STANDBY_LEAD if standby and not retry else LEAD
-    delay=max(0,due-lead-int(now()))
+    # Production only. First failure hands off immediately after accounting.
+    # An early publication repair can rebuild the same validated release once.
+    # Never change the checkpoint or start a second feed.
+    repair = repair_publication and not retry and due-int(now()) > STANDBY_LEAD
+    immediate = repair or (standby and retry and not prior_failure)
+    delay=0 if immediate else max(0,due-lead-int(now()))
+    if immediate:
+        print('EV immediate recovery', 'publication' if repair else 'collection', flush=True)
     print('Next collection UTC',dt.datetime.fromtimestamp(due,dt.timezone.utc).isoformat(),
           'wait seconds',delay,flush=True)
     if delay: sleep(delay)
@@ -167,7 +176,7 @@ def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=F
     if not any(r['id']==run_id and r['status'] in ('in_progress','queued') for r in runs):
         return 'superseded'
     args = (WORKFLOW+'/dispatches','--method','POST','-f','ref=main',
-        '-f','inputs[collection_mode]=auto','-f',f'inputs[due_epoch]={due}',
+        '-f','inputs[collection_mode]=' + ('skip' if repair else 'auto'),'-f',f'inputs[due_epoch]={due}',
         '-f','inputs[network_retry]='+str(retry).lower(),
         *(['-f', 'inputs[minute_five]=true'] if retry and minute_five else []))
     try:
@@ -182,6 +191,7 @@ if __name__=='__main__':
     print('Successor:',successor(
         os.environ['COVERAGE'],int(os.environ['GITHUB_RUN_ID']),
         standby=True,
+        repair_publication=os.environ.get('REPAIR_PUBLICATION')=='true',
         minute_five=os.environ.get('RETRY_MINUTE_FIVE')=='true',
         retry=os.environ.get('NETWORK_RETRY')=='true',
         prior_failure=os.environ.get('PRIOR_FAILURE')=='true',

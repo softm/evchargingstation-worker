@@ -6,7 +6,7 @@ from scripts.collect import export_status_checkpoint
 from scripts.next_collection import successor
 
 class SuccessorTests(unittest.TestCase):
-    def exercise(self,age=150,other=None,active=True,retry=False,prior_failure=False,failed_at=None,retry_coverage=None,recovery_seconds=None,connect_exhausted=False):
+    def exercise(self,age=150,other=None,active=True,retry=False,prior_failure=False,failed_at=None,retry_coverage=None,recovery_seconds=None,connect_exhausted=False,standby=False):
         calls=[]
         waiting=[]
         def api(route,*args):
@@ -17,7 +17,7 @@ class SuccessorTests(unittest.TestCase):
             return json.dumps({'workflow_runs':runs})
         result=successor('2026-01-01T00:00:00Z',42,lambda:1767225600+age,waiting.append,api,
                          retry=retry,prior_failure=prior_failure,failed_at=failed_at,retry_coverage=retry_coverage,
-                         recovery_seconds=recovery_seconds, connect_exhausted=connect_exhausted)
+                         recovery_seconds=recovery_seconds, connect_exhausted=connect_exhausted,standby=standby)
         return result,calls,waiting
     def test_single_dispatch_anchored_to_coverage(self):
         status,calls,wait=self.exercise()
@@ -114,14 +114,14 @@ class SuccessorTests(unittest.TestCase):
         failure = dict(status="error", code="INCONSISTENT_PAGES",
                        attemptedAt="2026-01-01T00:02:14Z")
         incomplete = dict(failure, code="INCOMPLETE_PAGE")
-        self.assertEqual(retry_outputs(incomplete, False), {"retry": "true", "inventory_retry": "true"})
+        self.assertEqual(retry_outputs(incomplete, False), {"retry": "true"})
         self.assertEqual(retry_outputs(incomplete, True), {})
         outputs = retry_outputs(failure, prior_failure=False)
-        self.assertEqual(outputs, {"retry": "true", "inventory_retry": "true"})
+        self.assertEqual(outputs, {"retry": "true"})
         options = dict(retry=outputs["retry"] == "true", failed_at=outputs.get("failed_at"),
-                       prior_failure=outputs["inventory_retry"] == "true")
+                       standby=True)
         status, calls, wait = self.exercise(**options)
-        self.assertEqual((status, len(calls), wait), ("requested", 1, [275]))
+        self.assertEqual((status, len(calls), wait), ("requested", 1, []))
         self.assertIn("inputs[network_retry]=true", calls[0])
         self.assertIn("inputs[collection_mode]=auto", calls[0])
         self.assertEqual(self.exercise(other="queued", **options)[1], [])
@@ -130,6 +130,31 @@ class SuccessorTests(unittest.TestCase):
                      "STATUS_CONFLICT", "DUPLICATE_INVENTORY", "COLLECTION_FAILED"):
             self.assertEqual(retry_outputs(dict(failure, code=code), False), {})
         self.assertEqual(retry_outputs(dict(failure, status="success"), False), {})
+
+    def test_production_dispatches_first_failure_now_but_bounds_retries(self):
+        from scripts.next_collection import retry_outputs
+        for code in ('PAGE_MISMATCH', 'TEMPORARY_PROVIDER_ERROR', 'NETWORK_ERROR'):
+            error = dict(status='error', code=code)
+            self.assertEqual(retry_outputs(error,False), {'retry':'true'})
+            result,calls,wait=self.exercise(standby=True,retry=True)
+            self.assertEqual((result,len(calls),wait),('requested',1,[]))
+            self.assertIn('inputs[network_retry]=true',calls[0])
+            self.assertIn('inputs[collection_mode]=auto',calls[0])
+            if code!='NETWORK_ERROR':
+                self.assertFalse(retry_outputs(error,True))
+        self.assertEqual(self.exercise(standby=True,retry=True,prior_failure=True)[2],[275])
+        self.assertFalse(self.exercise(standby=True,retry=True,other='queued')[1])
+
+    def test_temporary_server_errors_do_not_include_throttle_auth_or_quota(self):
+        from scripts.collect import attempt_code
+        from server.client import CollectionError
+        for status in (400,401,403,429,500,502,503,504):
+            error=CollectionError('HTTP_ERROR','test',retryable=True)
+            error.http_status=status
+            self.assertEqual(attempt_code(error),'TEMPORARY_PROVIDER_ERROR' if status>=500 else 'HTTP_ERROR')
+        for code in ('01','04','05','20','22','23','30'):
+            self.assertEqual(attempt_code(CollectionError(code,'test',retryable=True)),
+                             'TEMPORARY_PROVIDER_ERROR' if code in ('01','04','05') else code)
 
     def test_network_recovery_retains_failure_clock(self):
         from scripts.next_collection import retry_outputs
