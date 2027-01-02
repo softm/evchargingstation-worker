@@ -73,13 +73,12 @@ class CheckpointResumeTest(unittest.TestCase):
                     self.assertLessEqual(used, allowance(date))
 
     def test_bounded_baseline_wait_without_provider_calls(self):
-        # #1623 lost the first station lookup. Give the serialized collector
-        # room for three later observations before starting the trial.
+        # A stale checkpoint is retried separately from the provider calls.
         workflow = self.workflow
         self.assertEqual(workflow.count('time.sleep(150)'), 1)
-        self.assertEqual(workflow.count('run: *freshness'), 6)
-        for index in range(7):
+        self.assertEqual(workflow.count('run: *freshness'), 1)
+        for index in range(2):
             self.assertIn(f'key: ev-refresh-{index}-', workflow)
             self.assertIn(f"if: steps.age{index}.outputs.refresh == 'true'", workflow)
-        self.assertLess(workflow.index('key: ev-refresh-6-'), workflow.index('DATA_GO_KR_SERVICE_KEY'))
+        self.assertLess(workflow.index('key: ev-refresh-1-'), workflow.index('DATA_GO_KR_SERVICE_KEY'))
         self.assertIn('check_baseline(base, manifest', workflow)

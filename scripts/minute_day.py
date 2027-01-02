@@ -180,7 +180,7 @@ def check_start(coverage, anchor):
     require(prior is not None and 0 <= anchor-prior.timestamp() <= 240, 'STALE_BASE')
 
 
-def check_baseline(base, manifest, anchor):
+def check_baseline(base, manifest, anchor, *, diagnostic=False):
     """Only a fresh, internally consistent production checkpoint can open a trial."""
     check_start(base.get('statusCoverageAt'), anchor)
     generation = base.get('releaseId')
@@ -193,9 +193,12 @@ def check_baseline(base, manifest, anchor):
             and manifest.get('regions') and all(
                 r.get('path', '').startswith(f'releases/{generation}/regions/')
                 for r in manifest['regions']), 'INCONSISTENT_BASE')
-    require(not manifest.get('statusRegressions') and not manifest.get('statusConflicts')
-            and not any(r.get('_statusConflict') or r.get('_statusRegressed')
-                        for r in rows.values()), 'UNRESOLVED_BASE')
+    conflicts = sum(bool(r.get('_statusConflict')) for r in rows.values())
+    require(manifest.get('statusConflicts', 0) == conflicts, 'INCONSISTENT_BASE')
+    # The requested five observations can diagnose holds. short_pass still
+    # rejects every such run, and s0 must independently have a clean base.
+    require(not manifest.get('statusRegressions') and (diagnostic or not conflicts)
+            and not any(r.get('_statusRegressed') for r in rows.values()), 'UNRESOLVED_BASE')
 
 
 def checkpoint_row(row):
@@ -216,7 +219,8 @@ def initial(limit):
             'NO_HEADROOM')
     base = json.loads((cache/'state.json').read_bytes())
     require(base['schemaVersion']==1 and base['rows'] and not base.get('needsFullRefresh'), 'BASE_REQUIRED')
-    check_baseline(base, json.loads(Path('public/data/manifest.json').read_bytes()), int(time.time())+3)
+    check_baseline(base, json.loads(Path('public/data/manifest.json').read_bytes()), int(time.time())+3,
+                   diagnostic=os.environ.get('GITHUB_JOB') in ('p0','p1','p2'))
     rows = {k: checkpoint_row(r) for k,r in base['rows'].items()
             if text(r.get('delYn')).upper() != 'Y'}
     disputed = base_conflicts(base['rows'])
@@ -604,6 +608,8 @@ def main():
         from scripts.hold_check import hold_summary
         report['stationEvidence'] = hold_summary(ctx.get('baseConflictHistory', {}), ctx['samples'])
         report.update(stage='probe', expected=5, shortPassed=short_pass(report))
+        if report['baseConflicts']:
+            print('EV day blocked by preexisting conflicts', report['baseConflicts'], flush=True)
     print('EV shadow summary', json.dumps(report), flush=True)
     if cursor == LAST+1 or probe:
         del ctx['rows']

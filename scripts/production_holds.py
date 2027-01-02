@@ -7,7 +7,7 @@ import time
 from scripts.correction_history import base_conflicts
 from scripts.hold_check import classify_hold
 from server.client import Batch, CollectionError, iso
-from server.collector import parse_iso, record_key, text
+from server.collector import STATUS_FIELDS, parse_iso, record_key, text
 
 
 def station_read(client, station, deadline):
@@ -35,6 +35,8 @@ def recheck(previous, state, batch, client):
     # Only AFTER the national delta is complete. Never feed a station response
     # into the national coverage clock, the comparison input or the one-minute job.
     history = state.pop('stationChecks', {})
+    cooldown = state.pop('stationCooldown', {})
+    deferred = {}
     holds = base_conflicts(state['rows'])
     if not holds:
         return {}
@@ -50,8 +52,12 @@ def recheck(previous, state, batch, client):
                 or text(row.get('delYn')).upper() != 'N'
                 or previous['rows'].get(key, {}).get('_statusConflict') != row['_statusConflict']):
             continue
+        observed = parse_iso(cooldown.get(key))
+        if observed and 0 <= (batch.started_at-observed).total_seconds() < 3600:
+            deferred[key] = cooldown[key]
+            continue
         groups[event['statId']].append(key)
-    counts = Counter(held=len(holds))
+    counts = Counter(held=len(holds), deferred=len(deferred))
     confirmed = {}
     prior = parse_iso(previous['statusCoverageAt'])
     # Bound the cost and leave at least 210 seconds for publishing. Rotate
@@ -78,11 +84,18 @@ def recheck(previous, state, batch, client):
                 event = holds[key]
                 check = classify_hold(event, info)
                 counts[check['result']] += 1
-                if check['result'] != 'repeat':
+                if check['result'] in ('repeat', 'older', 'reversal'):
+                    # Same-source-time repeats are never new evidence, even
+                    # across multiple production cycles. Skip hourly duplicates.
+                    deferred[key] = check['observedAt']
+                    continue
+                if (check['result'] != 'newer' or check['sourceTime'] <= event['sourceTime']
+                        or check['status'] not in {'1','2','3','4','5','6','9'}):
                     continue
                 # Require three fresh matching reads in separate consecutive
                 # production batches. Reversals, skips, gaps and read errors reset.
-                signature = [event['operator'], event['sourceTime'], event['status']]
+                signature = [event['operator'], event['sourceTime'], event['status'],
+                             check['sourceTime'], check['status']]
                 last = history.get(key, {})
                 seen = parse_iso(last.get('observed'))
                 streak = 1
@@ -93,10 +106,12 @@ def recheck(previous, state, batch, client):
                         and last.get('count') in (1, 2)):
                     streak += last['count']
                 if streak == 3:
-                    # No new timestamp or status is invented. The row must
-                    # already equal the three independently fetched inventories.
-                    row = state['rows'][key].copy()
-                    del row['_statusConflict']
+                    # Use only the verified newer status and its true source
+                    # time. Preserve station metadata and nationwide coverage.
+                    fresh = next(r for r in info.items if record_key(r) == key)
+                    row = {k:v for k,v in state['rows'][key].items()
+                           if k not in STATUS_FIELDS and k != '_statusConflict'}
+                    row.update({k:v for k,v in fresh.items() if k in STATUS_FIELDS})
                     state['rows'][key] = row
                     counts['confirmed'] += 1
                 else:
@@ -106,6 +121,8 @@ def recheck(previous, state, batch, client):
         except (CollectionError, OSError, ValueError, KeyError, TypeError):
             counts['unavailable'] += 1
             break
+    if deferred:
+        state['stationCooldown'] = deferred
     if confirmed:
         state['stationChecks'] = confirmed
     counts['remaining'] = len(holds)-counts['confirmed']

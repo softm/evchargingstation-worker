@@ -12,6 +12,12 @@ class CleanBaseline(TestCase):
         manifest=dict(statusCoverageAt=stamp, regions=[{'path':'releases/abc/regions/11.json'}],
                       totalChargers=1, mode='snapshot', freshnessThresholdSeconds=600)
         check_baseline(cache, manifest, now)
+        held = cache | dict(rows={'k':{'_statusConflict': {'owner':'A'}}})
+        with self.assertRaisesRegex(CollectionError,'UNRESOLVED_BASE'):
+            check_baseline(held,manifest | dict(statusConflicts=1),now)
+        check_baseline(held,manifest | dict(statusConflicts=1),now,diagnostic=True)
+        with self.assertRaisesRegex(CollectionError,'INCONSISTENT_BASE'):
+            check_baseline(held,manifest,now,diagnostic=True)
         for changes in [dict(statusConflicts=1),dict(statusRegressions=1),
                         dict(regions=[]),dict(totalChargers=2),dict(statusCoverageAt='2027-01-02T11:00:01Z')]:
             with self.assertRaises(CollectionError):
