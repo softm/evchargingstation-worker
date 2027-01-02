@@ -25,7 +25,7 @@ SLOT_LIMIT = 6
 RESERVE = (LAST + 1) * (3 + 6 + SLOT_LIMIT)
 DATES = ('2027-01-02', '2027-01-03')
 START_HOUR, STOP_HOUR = 9, 13
-PRIOR_PROBE_CALLS = 0  # No Jan 2 calls from the blocked Jan 1 probe.
+PRIOR_PROBE_CALLS = 21  # Jan 2, audit 53224922118, p0 only.
 JAN_1_RESERVED = 8310  # Do not raise the live collection ceiling mid-day.
 PROBE_SLOTS = 5
 ROTATIONS = 6
@@ -452,7 +452,8 @@ def sample(ctx, slot, client, folder, audit=None):
         if (slot < PROBE_SLOTS and ctx.get('baseConflictHistory')
                 and os.environ.get('GITHUB_JOB') in ('p0', 'p1', 'p2')):
             from scripts.hold_check import observe_holds
-            results = observe_holds(ctx['baseConflictHistory'], client, slot, target+60)
+            results = observe_holds(ctx['baseConflictHistory'], client, slot, target+60,
+                                    remaining_slots=PROBE_SLOTS-slot)
             result['holdChecks'] = results
             print('EV held inventory observation', slot, json.dumps(results), flush=True)
         require(abs(result['start']-target) < 2, 'SLOT_MISSED')
