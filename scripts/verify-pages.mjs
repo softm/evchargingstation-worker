@@ -1,3 +1,5 @@
+import {gunzipSync} from 'node:zlib';
+import {registryPath,manifestSlots} from '../lib/registry-release.js';
 import {strict as assert} from 'node:assert';
 import {setTimeout as wait} from 'node:timers/promises';
 import {appendFile, readFile} from 'node:fs/promises';
@@ -64,6 +66,28 @@ export async function verifyPages({
   const start = now();
   const deadline = start + budgetMs;
   let query = 0;
+  let manifestPath = 'manifest.json';
+  const fresh = () => {
+    const age = now() - Date.parse(expected.statusCoverageAt);
+    return age >= 0 && age < 600_000 && now() < deadline;
+  };
+  // An alternate public URL must yield this build's exact bytes. Limit all
+  // fallback requests to the existing verification and handoff window.
+  async function recover(path, candidates, bytes) {
+    for (const alt of candidates) {
+      const left = Math.min(deadline, staleUntil > 0 ? staleUntil : deadline) - now();
+      if (!alt || !fresh() || left <= 0) return;
+      try {
+        let data = await publicBytes(alt, Math.min(left, 5000));
+        if (alt.endsWith('.gz') && data[0] === 31 && data[1] === 139)
+          data = gunzipSync(data, {maxOutputLength:bytes.length});
+        if (bytes.equals(data) && fresh()) {
+          warn('EV public cache recovery', path, alt);
+          return alt;
+        }
+      } catch { /* Preserve the original retry and cutoff on unverified copies. */ }
+    }
+  }
   async function publicBytes(path, remaining) {
     const res = await request(DATA_ROOT + path + '?verify=' + now() + '-' + query++, {
       headers: {Origin: origin}, redirect: 'error', cache: 'no-store',
@@ -90,7 +114,7 @@ export async function verifyPages({
       const remaining = deadline - now();
       assert.ok(remaining > 0, 'Pages verification timed out at ' + path);
       try {
-        const received = await publicBytes(path, remaining);
+        const received = await publicBytes(path === 'manifest.json' ? manifestPath : path, remaining);
         if (!bytes.equals(received)) {
           let detail = '';
           if (path === 'manifest.json') {
@@ -105,6 +129,13 @@ export async function verifyPages({
                 typeof observed === 'string' && stamp < Date.parse(expected.generatedAt) &&
                 Date.parse(snapshot.statusCoverageAt) < Date.parse(expected.statusCoverageAt) &&
                 snapshot.totalStations > 0 && Array.isArray(snapshot.regions) && snapshot.regions.length) {
+              if (registryPath(expected,'00')) {
+                const alt = await recover(path, manifestSlots(now()), bytes);
+                if (alt) {
+                  manifestPath = alt; // Recheck this exact URL after all children.
+                  break;
+                }
+              }
               throw new StalePublication('Different data at ' + path + detail);
             }
           }
@@ -125,7 +156,7 @@ export async function verifyPages({
                 Number.isSafeInteger(staleUntil) && staleUntil > 0 &&
                 nowMs + delay >= Math.min(deadline, staleUntil)) {
               const left = deadline - nowMs;
-              if (left > 0 && manifest.equals(await publicBytes('manifest.json', Math.min(left, 5000)))
+              if (left > 0 && manifest.equals(await publicBytes(manifestPath, Math.min(left, 5000)))
                   && now() <= deadline) {
                 throw new StalePublication('Different data at ' + path + detail);
               }
@@ -136,14 +167,15 @@ export async function verifyPages({
             detail = ' expectedSha256=' + digest(bytes) + ' observedSha256=' + hash;
             // #1131: a mutable registry may lag an already current manifest.
             // Only the exact last confirmed shard is evidence of propagation lag.
-            const nowMs = now();
             if (Number.isSafeInteger(staleUntil) && staleUntil > 0 &&
                 previous?.published === true && previous.outcome === 'success' &&
                 Date.parse(previous.coverage) < Date.parse(expected.statusCoverageAt) &&
-                previous.registrySha256?.[path] === hash &&
-                nowMs + delay >= Math.min(deadline, staleUntil)) {
-              const left = deadline - nowMs;
-              if (left > 0 && manifest.equals(await publicBytes('manifest.json', Math.min(left, 5000)))
+                previous.registrySha256?.[path] === hash) {
+              const alt = registryPath(expected, path.slice('status-v1/'.length, -5));
+              if (await recover(path, [alt], bytes)) break;
+              if (now() + delay < Math.min(deadline, staleUntil)) throw new Error('Different data at ' + path + detail);
+              const left = deadline - now();
+              if (left > 0 && manifest.equals(await publicBytes(manifestPath, Math.min(left, 5000)))
                   && now() <= deadline) {
                 throw new StalePublication('Different data at ' + path + detail + ' prior=' + previous.coverage);
               }
