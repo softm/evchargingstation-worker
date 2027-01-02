@@ -23,9 +23,9 @@ SLOT_LIMIT = 6
 # Preserve earlier KST reservations and the conservative headroom check.
 # Maximum per minute: original 3, recovery 6, correction audit 6.
 RESERVE = (LAST + 1) * (3 + 6 + SLOT_LIMIT)
-DATES = ('2027-01-01', '2027-01-02')
-START_HOUR, STOP_HOUR = 9, 11
-PRIOR_PROBE_CALLS = 9  # Jan 1, run 53003410847 (p0 only)
+DATES = ('2027-01-02', '2027-01-03')
+START_HOUR, STOP_HOUR = 9, 13
+PRIOR_PROBE_CALLS = 0  # No Jan 2 calls from the blocked Jan 1 probe.
 JAN_1_RESERVED = 8310  # Do not raise the live collection ceiling mid-day.
 PROBE_SLOTS = 5
 ROTATIONS = 6
@@ -40,10 +40,12 @@ def allowance(day):
         return RESERVE
     if day == '2026-12-31':
         return 2*(LAST+1)*SLOT_LIMIT
+    if day == '2027-01-01':
+        return JAN_1_RESERVED
     # Only one probe can make requests. Count it separately from s0.
     if day == DATES[0]:
         remaining = (PROBE_SLOTS + LAST - 60*START_HOUR) * SLOT_LIMIT
-        return max(JAN_1_RESERVED, PRIOR_PROBE_CALLS + remaining)
+        return max(3972, PRIOR_PROBE_CALLS + remaining)
     if day == DATES[1]:
         # Include the closing sample and an attempt crossing midnight.
         return (60*STOP_HOUR + 2) * SLOT_LIMIT
@@ -447,13 +449,7 @@ def sample(ctx, slot, client, folder, audit=None):
         collect_slot(ctx, client, folder, target+60, result, audit)
         if ctx.get('freshStart') and audit and audit.pending:
             station_followup(client, audit, target+60, result)
-        if slot == 0 and ctx.get('baseConflictHistory') and os.environ.get('GITHUB_JOB','').startswith('p'):
-            station = next(iter(ctx['baseConflictHistory'].values()))['statId']
-            scoped = client.fetch_all('getChargerStatus', statId=station, period=10)
-            require(scoped.total_count == len(scoped.items) and scoped.pages == 1, 'PAGE_MISMATCH')
-            require(all(text(r.get('statId')) == station for r in scoped.items), 'STATION_SCOPE')
-            print('EV scoped status rows', len(scoped.items), flush=True)
-        if (slot in (1, 2, 3) and ctx.get('baseConflictHistory')
+        if (slot < PROBE_SLOTS and ctx.get('baseConflictHistory')
                 and os.environ.get('GITHUB_JOB') in ('p0', 'p1', 'p2')):
             from scripts.hold_check import observe_holds
             results = observe_holds(ctx['baseConflictHistory'], client, slot, target+60)
@@ -585,6 +581,8 @@ def main():
                               if all('start' in s for s in ctx['samples'][n-1:n+1]) else None
                               for n in (h['next'] for h in handoffs) if n < cursor]
     if probe:
+        from scripts.hold_check import hold_summary
+        report['stationEvidence'] = hold_summary(ctx.get('baseConflictHistory', {}), ctx['samples'])
         report.update(stage='probe', expected=5, shortPassed=short_pass(report))
     print('EV shadow summary', json.dumps(report), flush=True)
     if cursor == LAST+1 or probe:

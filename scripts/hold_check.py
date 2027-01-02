@@ -36,9 +36,16 @@ def observe_holds(history, client, slot, deadline):
     from collections import Counter
     groups = {}
     for event in history.values():
-        groups.setdefault(event['statId'], []).append(event)
+        checks = event.get('stationChecks', [])
+        if len(checks) < 3 and all(c['slot'] != slot for c in checks):
+            groups.setdefault(event['statId'], []).append(event)
     outcomes = Counter()
-    for station, events in sorted(groups.items()):
+    # A large station or a spent slot must not starve the tail every minute.
+    def priority(item):
+        station, events = item
+        return min(len(e.get('stationChecks', [])) for e in events), station
+
+    for station, events in sorted(groups.items(), key=priority):
         if client.budget.used >= client.budget.per_run or time.time()+12 >= deadline:
             outcomes['deferred'] += len(events)
             continue
@@ -48,3 +55,29 @@ def observe_holds(history, client, slot, deadline):
             event.setdefault('stationChecks', []).append(dict(slot=slot, **reading))
             outcomes[reading['result']] += 1
     return dict(outcomes)
+
+
+def hold_summary(history, samples):
+    """Account for every held identity. Diagnostics never authorize release."""
+    from collections import Counter
+    from scripts.correction_history import input_issues
+    by_slot = {s['slot']: s for s in samples}
+    counts = Counter()
+    for event in history.values():
+        checks = event.get('stationChecks', [])
+        slots = [r['slot'] for r in checks]
+        if any(r['result'] == 'reversal' for r in checks):
+            outcome = 'reversal'
+        elif (len(checks) != 3 or slots != sorted(set(slots)) or
+              any(i not in by_slot or not by_slot[i]['ok'] or input_issues(by_slot[i])
+                  for i in slots)):
+            outcome = 'incomplete'
+        elif all(r['result'] == 'repeat' for r in checks):
+            outcome = 'unchanged'
+        elif (all(r['result'] == 'newer' for r in checks)
+              and len({(r['sourceTime'], r['status']) for r in checks}) == 1):
+            outcome = 'newerConsistent'
+        else:
+            outcome = 'unconfirmed'
+        counts[outcome] += 1
+    return dict(counts)

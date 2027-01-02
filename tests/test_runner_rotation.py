@@ -1,5 +1,5 @@
 import io
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 from contextlib import redirect_stdout
@@ -138,9 +138,10 @@ class Rotation(TestCase):
                                       status_page_size=9999, network_retry_timeout=10,
                                       sleeper=lambda _: None, opener=Mock(side_effect=[
                                           URLError(_StatusConnectTimeout()), URLError(second)]))
-            ctx = dict(anchor=1798736400, coverage='2026-12-31T16:59:00Z')
+            start = datetime.fromisoformat(day.DATES[0]).replace(hour=day.START_HOUR, tzinfo=day.KST)
+            ctx = dict(anchor=start.timestamp(), coverage=day.iso(start-timedelta(minutes=1)))
             with patch.object(day.time, 'time', return_value=ctx['anchor']), patch.object(
-                    day, 'utcnow', return_value=datetime.fromisoformat('2026-12-31T17:00:00+00:00')):
+                    day, 'utcnow', return_value=start):
                 item = day.sample(ctx, 0, client, Path('.'))
             self.assertEqual(item['error'], 'NETWORK_ERROR')
             self.assertEqual(bool(item.get('connectExhausted')), expected)
