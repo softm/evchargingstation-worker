@@ -1,0 +1,105 @@
+"""Recheck inactive disputes with live, station-scoped production reads."""
+from collections import Counter, defaultdict
+from copy import copy
+import json
+
+from scripts.correction_history import base_conflicts
+from scripts.hold_check import classify_hold
+from server.client import Batch, CollectionError, iso
+from server.collector import parse_iso, record_key, text
+
+
+def station_read(client, station):
+    # One complete page or nothing. Shared production ledger, no retry or fan-out.
+    reader = copy(client)
+    reader.timeout = 5
+    reader.retries = 0
+    reader.budget.check_pages(2)  # leave at least one call in the current budget
+    start = reader.clock()
+    page = reader._page('getChargerInfo', 1, dict(statId=station))
+    end = reader.clock()
+    if page.page_no not in (None, 1) or page.total_count != len(page.items):
+        raise CollectionError('INCOMPLETE_PAGE', 'Incomplete station response')
+    rows = [dict(r, _observedAt=iso(end)) for r in page.items]
+    if len({record_key(r) for r in rows}) != len(rows):
+        raise CollectionError('DUPLICATE_INVENTORY', 'Duplicate station identity')
+    return Batch(rows, start, end, page.total_count, 1)
+
+
+def recheck(previous, state, batch, client):
+    # Only AFTER the national delta is complete. Never feed a station response
+    # into the national coverage clock, the comparison input or the one-minute job.
+    history = state.pop('stationChecks', {})
+    holds = base_conflicts(state['rows'])
+    if not holds:
+        return {}
+    groups = defaultdict(list)
+    touched = {record_key(row) for row in batch.items}
+    for key, event in holds.items():
+        row = state['rows'][key]
+        if (key in touched or row.get('_statusRegressed') or not event['operator']
+                or event['operator'] != event['inventoryOperator']
+                or event['sourceTime'] != event['inventoryTime']
+                or event['status'] not in {'1','2','3','4','5','6','9'}
+                or record_key(row) != key
+                or text(row.get('delYn')).upper() != 'N'
+                or previous['rows'].get(key, {}).get('_statusConflict') != row['_statusConflict']):
+            continue
+        groups[event['statId']].append(key)
+    counts = Counter(held=len(holds))
+    confirmed = {}
+    prior = parse_iso(previous['statusCoverageAt'])
+    # Bound the cost and leave at least 210 seconds for publishing. Rotate
+    # starting stations when more than four are waiting.
+    stations = sorted(groups)
+    if stations:
+        start = previous.get('stationCursor', 0) % len(stations)
+        stations = stations[start:] + stations[:start]
+        state['stationCursor'] = start
+    for station in stations[:4]:
+        now = client.clock()
+        if not prior or not 0 <= (now-prior).total_seconds() < 385 or (now-batch.completed_at).total_seconds() > 12:
+            break
+        state['stationCursor'] += 1
+        try:
+            info = station_read(client, station)
+            counts['stations'] += 1
+            if info.started_at < batch.completed_at or info.completed_at < info.started_at:
+                continue
+            for key in groups[station]:
+                event = holds[key]
+                check = classify_hold(event, info)
+                counts[check['result']] += 1
+                if check['result'] != 'repeat':
+                    continue
+                # Require three fresh matching reads in separate consecutive
+                # production batches. Reversals, skips, gaps and read errors reset.
+                signature = [event['operator'], event['sourceTime'], event['status']]
+                last = history.get(key, {})
+                seen = parse_iso(last.get('observed'))
+                streak = 1
+                if (last.get('signature') == signature and seen
+                        and last.get('coverage') == previous['statusCoverageAt']
+                        and 300 <= (batch.started_at - prior).total_seconds() < 600
+                        and 240 <= (info.completed_at - seen).total_seconds() < 600
+                        and last.get('count') in (1, 2)):
+                    streak += last['count']
+                if streak == 3:
+                    # No new timestamp or status is invented. The row must
+                    # already equal the three independently fetched inventories.
+                    row = state['rows'][key].copy()
+                    del row['_statusConflict']
+                    state['rows'][key] = row
+                    counts['confirmed'] += 1
+                else:
+                    confirmed[key] = dict(signature=signature, count=streak,
+                                          coverage=state['statusCoverageAt'], observed=check['observedAt'])
+                    counts['round'+str(streak)] += 1
+        except (CollectionError, OSError, ValueError, KeyError, TypeError):
+            counts['unavailable'] += 1
+            break
+    if confirmed:
+        state['stationChecks'] = confirmed
+    counts['remaining'] = len(holds)-counts['confirmed']
+    print('EV production station checks', json.dumps(counts), flush=True)
+    return dict(counts)

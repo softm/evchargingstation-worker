@@ -42,6 +42,13 @@ def conflict_counts(old, updated, batch):
 
 
 class ComparisonCollector(Collector):
+    def _scheduled_delta(self, previous, requested):
+        state, batch = super()._scheduled_delta(previous, requested)
+        if requested == 'auto' and self.adaptive_period and self.mode == 'snapshot':
+            from scripts.production_holds import recheck
+            recheck(previous, state, batch, self.client)
+        return state, batch
+
     def _delta(self, old):
         state,batch=super()._delta(old)
         try:

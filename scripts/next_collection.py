@@ -144,6 +144,35 @@ def retry_due(current, failed_at, prior_failure, retry_coverage=None, recovery_s
         pass
     return current + (PERIOD if prior_failure else 60)
 
+def reconcile_missing_run(api, sleep, run_id, initial):
+    """#1587 ended the chain on a stale list. Reconcile GETs before any POST."""
+    print('::warning::EV handoff missing current run in list; checking individual run', flush=True)
+    for delay, size in ((3, 20), (7, 30)):
+        sleep(delay)
+        if json.loads(api(WORKFLOW))['state'] != 'active':
+            return 'disabled'
+        current = json.loads(api(f'repos/{REPO}/actions/runs/{run_id}'))
+        if (current.get('id') != run_id or current.get('head_branch') != 'main'
+                or current.get('path') != '.github/workflows/collect-and-deploy.yml'
+                or current.get('run_attempt') != 1 or not current.get('head_sha')
+                or not isinstance(current.get('run_number'), int)
+                or current.get('status') == 'completed'):
+            return 'superseded'
+        runs = json.loads(api(WORKFLOW+f'/runs?branch=main&per_page={size}'))['workflow_runs']
+        if any(r['id'] != run_id and (r['status'] != 'completed' or
+               r['run_number'] >= current['run_number']) for r in initial + runs):
+            return 'another run observed'
+        if current.get('status') != 'in_progress' or not runs:
+            continue
+        if json.loads(api(f'repos/{REPO}/commits/main'))['sha'] != current['head_sha']:
+            return 'superseded'
+        # Two independent negative list checks when this run is still absent.
+        if size == 30 or any(r['id'] == run_id and r['status'] == 'in_progress' for r in runs):
+            print('EV handoff ownership confirmed by run ID', flush=True)
+            return None
+    return 'unconfirmed'
+
+
 def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=False,
               prior_failure=False, failed_at=None, retry_coverage=None, minute_five=False,
               recovery_seconds=None, connect_exhausted=False, standby=False,
@@ -175,10 +204,12 @@ def successor(coverage, run_id, now=time.time, sleep=time.sleep, api=gh, retry=F
     runs=json.loads(api(WORKFLOW+'/runs?branch=main&per_page=12'))['workflow_runs']
     # The repository-wide concurrency lock covers this job. Yield to an
     # already queued run, especially a GitHub-generated schedule event.
-    if not runs or any(r['id']!=run_id and r['status']!='completed' for r in runs):
+    if any(r['id']!=run_id and r['status']!='completed' for r in runs):
         return 'another run pending'
     if not any(r['id']==run_id and r['status'] in ('in_progress','queued') for r in runs):
-        return 'superseded'
+        reason = reconcile_missing_run(api, sleep, run_id, runs)
+        if reason:
+            return reason
     args = (WORKFLOW+'/dispatches','--method','POST','-f','ref=main',
         '-f','inputs[collection_mode]=' + ('skip' if repair else 'auto'),'-f',f'inputs[due_epoch]={due}',
         '-f','inputs[network_retry]='+str(retry).lower(),
