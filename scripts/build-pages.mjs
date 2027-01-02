@@ -1,3 +1,4 @@
+import {registryPath} from '../lib/registry-release.js';
 import {publishManifest} from './publish-manifest.mjs';
 import {copyFile, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {gunzipSync} from 'node:zlib';
@@ -41,7 +42,10 @@ let chargers=0, missing=0;
 const seen=new Set();
 for (let i=0;i<256;i++) {
   const key=i.toString(16).padStart(2,'0');
-  const registry=await read(output+'/status-v1/'+key+'.json');
+  const bytes=await readFile(output+'/status-v1/'+key+'.json');
+  const backup=await readFile(output+'/'+registryPath(manifest,key));
+  assert.ok(gunzipSync(backup,{maxOutputLength:bytes.length}).equals(bytes),'Registry copy mismatch '+key);
+  const registry=JSON.parse(bytes);
   assert.equal(registry.schemaVersion,1);
   for (const [id,[region,,stamp,rows]] of Object.entries(registry.stations)) {
     const item=snapshot.inventory.get(id);

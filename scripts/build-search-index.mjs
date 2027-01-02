@@ -1,3 +1,4 @@
+import {registryPath} from '../lib/registry-release.js';
 import {partition} from './status-shards.mjs';
 import {readFile,writeFile,mkdir,rm} from 'node:fs/promises';
 import path from 'node:path';
@@ -38,10 +39,15 @@ export async function buildSearchIndex(directory, manifest) {
   manifest.searchIndex = {path:`search/${filename}`,encoding:'gzip',fieldsVersion:1,
     stationCount:index.totalStations,chargerCount:index.totalChargers,originalBytes:plain.length,publishedBytes:compressed.length};
   if (manifest.mode==='snapshot') {
+    manifest.registryRelease=manifest.regions[0].path.split('/')[1];
+    if(!registryPath(manifest,'00')) throw new Error('Invalid registry release');
+    await mkdir(path.dirname(path.join(root,registryPath(manifest,'00'))),{recursive:true});
     const target=path.join(root,'status-v1');
     await mkdir(target,{recursive:true});
     for(const [key,stations] of partition(index)){
-      await writeFile(path.join(target,key+'.json'),JSON.stringify({schemaVersion:1,stations}));
+      const bytes=Buffer.from(JSON.stringify({schemaVersion:1,stations}));
+      await writeFile(path.join(target,key+'.json'),bytes);
+      await writeFile(path.join(root,registryPath(manifest,key)),gzipSync(bytes));
     }
   }
   return manifest.searchIndex;
