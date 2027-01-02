@@ -31,8 +31,9 @@ class Verification(TestCase):
             self.assertEqual(ceiling(30000, day) + RESERVE, 30000)
         self.assertEqual(ceiling(30000, '2026-12-31'), 30000-2*1441*6)
         self.assertEqual(ceiling(30000, '2027-01-01'), 30000-8310)
-        self.assertEqual(ceiling(30000, '2027-01-02'), 30000-662*6)
-        self.assertEqual(ceiling(30000, '2027-01-03'), 30000)
+        self.assertEqual(ceiling(30000, '2027-01-02'), 30000-905*6)
+        self.assertEqual(ceiling(30000, '2027-01-03'), 30000-782*6)
+        self.assertEqual(ceiling(30000, '2027-01-04'), 30000)
 
     def test_real_merger_and_replay(self):
         t = datetime(2026,12,29,3,tzinfo=timezone.utc)
@@ -125,11 +126,11 @@ class Verification(TestCase):
 
     def test_replacement_feed_does_not_erase_discarded_input(self):
         from unittest.mock import Mock
-        from scripts.minute_day import request_summary
+        from scripts.minute_day import request_summary, DATES, START_HOUR, KST
         from scripts.status_recovery import complete_feed, DRIFT
         import time
 
-        anchor = 1798736400
+        anchor = datetime.fromisoformat(DATES[0]).replace(hour=START_HOUR, tzinfo=KST).timestamp()
         def request(at):
             return dict(operation='getChargerStatus', page=1, attempt=1,
                         start=at, response=at+0.2, finish=at+0.3)

@@ -81,7 +81,7 @@ class RequestClock(TestCase):
             self.assertNotIn('private', json.dumps(client.request_trace))
 
     def test_actual_attempt_gaps_and_kst_boundary(self):
-        midnight = 1798815600  # 2027-01-02 00:00 KST
+        midnight = day.datetime.fromisoformat(day.DATES[1]).replace(tzinfo=day.KST).timestamp()
         anchor = midnight - 61
         def row(t):
             return dict(operation='getChargerStatus', page=1, attempt=1, start=t,

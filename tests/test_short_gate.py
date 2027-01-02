@@ -93,3 +93,37 @@ class ShortGate(TestCase):
         with self.assertRaisesRegex(CollectionError,'STATION_SCOPE'):
             station_followup(client,audit,time.time()+60,{})
         self.assertEqual(len(audit.evidence),1)
+
+    def test_rotate_deferred_stations_and_stop_after_three_distinct_minutes(self):
+        from scripts.hold_check import observe_holds, hold_summary
+        from unittest.mock import Mock, patch
+        from server.client import CallBudget
+        import time
+        holds = {s: dict(statId=s) for s in 'ABCDE'}
+        samples = []
+        with patch('scripts.hold_check.classify_hold', return_value=dict(result='repeat')):
+            for slot in range(5):
+                samples.append(dict(slot=slot, ok=True))
+                client = Mock(budget=CallBudget(3, 3))
+                client.fetch_all.side_effect = lambda *_a, **_kw: client.budget.consume('getChargerInfo')
+                observe_holds(holds, client, slot, time.time()+60)
+                self.assertEqual(client.fetch_all.call_count, 3)
+                if slot == 1:
+                    self.assertTrue(all(h.get('stationChecks') for h in holds.values()))
+        self.assertEqual(hold_summary(holds, samples), dict(unchanged=5))
+        self.assertEqual(observe_holds(holds, Mock(), 5, time.time()+60), {})
+        samples[0]['retries'] = 1
+        self.assertEqual(hold_summary(holds, samples), dict(incomplete=3, unchanged=2))
+
+    def test_station_evidence_is_not_a_national_release(self):
+        from scripts.hold_check import hold_summary
+        samples = [dict(slot=i, ok=True) for i in range(3)]
+        readings = [dict(slot=i, result='newer', sourceTime='t', status='2') for i in range(3)]
+        holds = {'A': dict(stationChecks=readings)}
+        self.assertEqual(hold_summary(holds, samples), dict(newerConsistent=1))
+        readings[2]['status'] = '3'
+        self.assertEqual(hold_summary(holds, samples), dict(unconfirmed=1))
+        readings[2]['result'] = 'reversal'
+        self.assertEqual(hold_summary(holds, samples), dict(reversal=1))
+        readings.pop()
+        self.assertEqual(hold_summary(holds, samples), dict(incomplete=1))
