@@ -32,7 +32,7 @@ class Verification(TestCase):
         self.assertEqual(ceiling(30000, '2026-12-31'), 30000-2*1441*6)
         self.assertEqual(ceiling(30000, '2027-01-01'), 30000-8310)
         self.assertEqual(ceiling(30000, '2027-01-02'), 30000-905*6-21)
-        self.assertEqual(ceiling(30000, '2027-01-03'), 30000-782*6)
+        self.assertEqual(ceiling(30000, '2027-01-03'), 30000-1382*6)
         self.assertEqual(ceiling(30000, '2027-01-04'), 30000)
 
     def test_real_merger_and_replay(self):

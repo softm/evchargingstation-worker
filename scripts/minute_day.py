@@ -24,8 +24,8 @@ SLOT_LIMIT = 6
 # Maximum per minute: original 3, recovery 6, correction audit 6.
 RESERVE = (LAST + 1) * (3 + 6 + SLOT_LIMIT)
 DATES = ('2027-01-02', '2027-01-03')
-START_HOUR, STOP_HOUR = 9, 13
-PRIOR_PROBE_CALLS = 21  # Jan 2, audit 53224922118, p0 only.
+START_HOUR, STOP_HOUR = 20, 23
+PRIOR_PROBE_CALLS = 21 + 17  # Jan 2 audits 53224922118 and 53225739126, p0 only.
 JAN_1_RESERVED = 8310  # Do not raise the live collection ceiling mid-day.
 PROBE_SLOTS = 5
 ROTATIONS = 6
@@ -45,7 +45,7 @@ def allowance(day):
     # Only one probe can make requests. Count it separately from s0.
     if day == DATES[0]:
         remaining = (PROBE_SLOTS + LAST - 60*START_HOUR) * SLOT_LIMIT
-        return max(3972, PRIOR_PROBE_CALLS + remaining)
+        return max(5451, PRIOR_PROBE_CALLS + remaining)
     if day == DATES[1]:
         # Include the closing sample and an attempt crossing midnight.
         return (60*STOP_HOUR + 2) * SLOT_LIMIT
@@ -180,6 +180,27 @@ def check_start(coverage, anchor):
     require(prior is not None and 0 <= anchor-prior.timestamp() <= 240, 'STALE_BASE')
 
 
+def check_baseline(base, manifest, anchor, *, diagnostic=False):
+    """Only a fresh, internally consistent production checkpoint can open a trial."""
+    check_start(base.get('statusCoverageAt'), anchor)
+    generation = base.get('releaseId')
+    rows = base.get('rows')
+    require(generation and rows and not base.get('needsFullRefresh')
+            and manifest.get('mode') == 'snapshot'
+            and manifest.get('freshnessThresholdSeconds') == 600
+            and manifest.get('statusCoverageAt') == base['statusCoverageAt']
+            and manifest.get('totalChargers') == len(rows)
+            and manifest.get('regions') and all(
+                r.get('path', '').startswith(f'releases/{generation}/regions/')
+                for r in manifest['regions']), 'INCONSISTENT_BASE')
+    conflicts = sum(bool(r.get('_statusConflict')) for r in rows.values())
+    require(manifest.get('statusConflicts', 0) == conflicts, 'INCONSISTENT_BASE')
+    # The requested five observations can diagnose holds. short_pass still
+    # rejects every such run, and s0 must independently have a clean base.
+    require(not manifest.get('statusRegressions') and (diagnostic or not conflicts)
+            and not any(r.get('_statusRegressed') for r in rows.values()), 'UNRESOLVED_BASE')
+
+
 def checkpoint_row(row):
     stamp = text(row.get('statUpdDt'))
     result = dict(statUpdDt=stamp, stat=text(row.get('stat')) or '0', busiId=text(row.get('busiId')))
@@ -198,6 +219,8 @@ def initial(limit):
             'NO_HEADROOM')
     base = json.loads((cache/'state.json').read_bytes())
     require(base['schemaVersion']==1 and base['rows'] and not base.get('needsFullRefresh'), 'BASE_REQUIRED')
+    check_baseline(base, json.loads(Path('public/data/manifest.json').read_bytes()), int(time.time())+3,
+                   diagnostic=os.environ.get('GITHUB_JOB') in ('p0','p1','p2'))
     rows = {k: checkpoint_row(r) for k,r in base['rows'].items()
             if text(r.get('delYn')).upper() != 'Y'}
     disputed = base_conflicts(base['rows'])
@@ -585,6 +608,8 @@ def main():
         from scripts.hold_check import hold_summary
         report['stationEvidence'] = hold_summary(ctx.get('baseConflictHistory', {}), ctx['samples'])
         report.update(stage='probe', expected=5, shortPassed=short_pass(report))
+        if report['baseConflicts']:
+            print('EV day blocked by preexisting conflicts', report['baseConflicts'], flush=True)
     print('EV shadow summary', json.dumps(report), flush=True)
     if cursor == LAST+1 or probe:
         del ctx['rows']
