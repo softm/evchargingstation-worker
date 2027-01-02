@@ -31,7 +31,8 @@ def classify_hold(event, batch):
     return dict(result=result, sourceTime=stamp, status=status, observedAt=iso(seen))
 
 
-def observe_holds(history, client, slot, deadline):
+def observe_holds(history, client, slot, deadline, *, remaining_slots=1):
+    from math import ceil
     import time
     from collections import Counter
     groups = {}
@@ -45,8 +46,13 @@ def observe_holds(history, client, slot, deadline):
         station, events = item
         return min(len(e.get('stationChecks', [])) for e in events), station
 
-    for station, events in sorted(groups.items(), key=priority):
-        if client.budget.used >= client.budget.per_run or time.time()+12 >= deadline:
+    # Spread the remaining station reads over the probe, retaining enough
+    # capacity for a header reset and retry inside this same minute.
+    pending = sum(3-priority(item)[0] for item in groups.items())
+    quota = ceil(pending / remaining_slots)
+    for index, (station, events) in enumerate(sorted(groups.items(), key=priority)):
+        if (index >= quota or client.budget.used + 1 + client.retries > client.budget.per_run
+                or time.time() + 12*(1+client.retries) >= deadline):
             outcomes['deferred'] += len(events)
             continue
         info = client.fetch_all('getChargerInfo', statId=station)

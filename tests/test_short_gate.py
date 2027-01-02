@@ -65,7 +65,7 @@ class ShortGate(TestCase):
         from unittest.mock import Mock, patch
         from server.client import CallBudget
         import time
-        client = Mock(budget=CallBudget(2, 2))
+        client = Mock(budget=CallBudget(2, 2), retries=0)
         client.fetch_all.side_effect = lambda *_a, **_kw: client.budget.consume('getChargerInfo')
         events = {i: dict(statId=s) for i,s in enumerate(['A','B','A','C'])}
         with patch('scripts.hold_check.classify_hold', return_value=dict(result='repeat')):
@@ -104,7 +104,7 @@ class ShortGate(TestCase):
         with patch('scripts.hold_check.classify_hold', return_value=dict(result='repeat')):
             for slot in range(5):
                 samples.append(dict(slot=slot, ok=True))
-                client = Mock(budget=CallBudget(3, 3))
+                client = Mock(budget=CallBudget(3, 3), retries=0)
                 client.fetch_all.side_effect = lambda *_a, **_kw: client.budget.consume('getChargerInfo')
                 observe_holds(holds, client, slot, time.time()+60)
                 self.assertEqual(client.fetch_all.call_count, 3)
@@ -127,3 +127,60 @@ class ShortGate(TestCase):
         self.assertEqual(hold_summary(holds, samples), dict(reversal=1))
         readings.pop()
         self.assertEqual(hold_summary(holds, samples), dict(incomplete=1))
+
+    def test_probe_distributes_five_stations_without_spending_last_attempt(self):
+        from scripts.hold_check import observe_holds, hold_summary
+        from scripts.minute_day import PROBE_SLOTS
+        from server.client import CallBudget
+        from unittest.mock import Mock, patch
+        import time
+        holds = {s: dict(statId=s) for s in 'ABCDE'}
+        samples = []
+        with patch('scripts.hold_check.classify_hold', return_value=dict(result='repeat')):
+            for slot in range(PROBE_SLOTS):
+                budget = CallBudget(6, 6)
+                budget.consume('getChargerStatus')
+                client = Mock(budget=budget, retries=1)
+                client.fetch_all.side_effect = lambda op, **kw: budget.consume(op)
+                observe_holds(holds, client, slot, time.time()+60, remaining_slots=PROBE_SLOTS-slot)
+                self.assertEqual(budget.used, 4)
+                samples.append(dict(slot=slot, ok=True))
+        self.assertEqual(hold_summary(holds, samples), {'unchanged': 5})
+
+    def test_last_station_can_retry_but_request_error_still_blocks(self):
+        from scripts.hold_check import observe_holds, hold_summary
+        from scripts.minute_day import request_summary, DATES, KST, ShadowClient
+        from datetime import datetime
+        from server.client import CallBudget, iso
+        from unittest.mock import patch
+        import json, io
+        now = datetime.fromisoformat(DATES[0]).replace(hour=10, tzinfo=KST)
+        tick = now.timestamp()
+        budget = CallBudget(6, 6)
+        budget.consume('getChargerStatus')
+        def opener(req, timeout):
+            if budget.used == 5:
+                error = ConnectionResetError()
+                error.ev_stage = 'headers'
+                raise error
+            s = 'ABCD'[min(3, budget.used-2)]
+            row = dict(statId=s, chgerId='01', busiId='OP', delYn='N', stat='2',
+                       statUpdDt=now.strftime('%Y%m%d%H%M%S'))
+            return io.BytesIO(json.dumps(dict(resultCode='00', pageNo=1, totalCount=1,
+                                              items=dict(item=[row]))).encode())
+        client = ShadowClient('fixture', retries=1, budget=budget, clock=lambda:now,
+                              sleeper=lambda _:None, opener=opener)
+        client.request_trace = [dict(operation='getChargerStatus', page=1, attempt=1,
+                                     start=tick, response=tick, finish=tick)]
+        holds = {s: dict(statId=s, chgerId='01', operator='OP', inventoryOperator='OP',
+                         status='2', sourceTime=iso(now), inventoryTime=iso(now)) for s in 'ABCDE'}
+        with patch('time.time', return_value=tick):
+            result = observe_holds(holds, client, 0, tick+60, remaining_slots=1)
+        self.assertEqual(result, {'repeat':4, 'deferred':1})
+        self.assertEqual((budget.used,budget.retries), (6,1))
+        self.assertNotIn('stationChecks', holds['E'])
+        trace = client.request_trace
+        self.assertEqual((trace[4]['kind'],trace[4]['stage'],trace[5]['attempt']), ('reset','headers',2))
+        samples = [dict(slot=0, ok=True, calls=6, requests=trace)]
+        self.assertFalse(request_summary(samples, tick, [])['requestTimingOK'])
+        self.assertEqual(hold_summary(holds, samples), {'incomplete':5})
