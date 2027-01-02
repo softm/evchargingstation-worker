@@ -71,3 +71,15 @@ class CheckpointResumeTest(unittest.TestCase):
                         calls[day.date().isoformat()] += SLOT_LIMIT // 2
                 for date, used in calls.items():
                     self.assertLessEqual(used, allowance(date))
+
+    def test_bounded_baseline_wait_without_provider_calls(self):
+        # #1623 lost the first station lookup. Give the serialized collector
+        # room for three later observations before starting the trial.
+        workflow = self.workflow
+        self.assertEqual(workflow.count('time.sleep(150)'), 1)
+        self.assertEqual(workflow.count('run: *freshness'), 6)
+        for index in range(7):
+            self.assertIn(f'key: ev-refresh-{index}-', workflow)
+            self.assertIn(f"if: steps.age{index}.outputs.refresh == 'true'", workflow)
+        self.assertLess(workflow.index('key: ev-refresh-6-'), workflow.index('DATA_GO_KR_SERVICE_KEY'))
+        self.assertIn('check_baseline(base, manifest', workflow)

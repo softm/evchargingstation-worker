@@ -65,3 +65,25 @@ class ProductionHolds(TestCase):
         self.tick(self.raw,gap=390)
         self.client._page.assert_not_called()
         self.assertIn('_statusConflict',self.state['rows'][self.key])
+
+    def test_1623_retry_only_transport_once_under_same_ledger(self):
+        import io, json
+        from urllib.error import HTTPError
+        from server.client import OpenDataClient
+        payload = json.dumps(dict(resultCode='00',pageNo=1,totalCount=1,
+                                  items=dict(item=[self.raw]))).encode()
+        for errors, calls, verified in [([TimeoutError()],2,True),
+                ([TimeoutError(),ConnectionResetError()],2,False),
+                ([HTTPError('test',429,'slow down',{},io.BytesIO())],1,False)]:
+            self.setUp()
+            transport = Mock(side_effect=errors+[io.BytesIO(payload)])
+            self.client = OpenDataClient('test', budget=CallBudget(100,1000),
+                    clock=lambda:self.now, sleeper=lambda _:None, opener=transport)
+            self.now += timedelta(seconds=310)
+            batch = Batch([],self.now,self.now,0,1)
+            state = dict(self.state,rows=self.state['rows'].copy(),statusCoverageAt=iso(self.now))
+            result = recheck(self.state,state,batch,self.client)
+            self.assertEqual((self.client.budget.used,self.client.budget.retries),(calls,calls-1))
+            self.assertEqual(bool(result.get('round1')),verified)
+            self.assertIn('_statusConflict',state['rows'][self.key])
+            self.assertEqual((self.client.retries,self.client.timeout),(2,30))

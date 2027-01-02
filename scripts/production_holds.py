@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from copy import copy
 import json
+import time
 
 from scripts.correction_history import base_conflicts
 from scripts.hold_check import classify_hold
@@ -9,12 +10,16 @@ from server.client import Batch, CollectionError, iso
 from server.collector import parse_iso, record_key, text
 
 
-def station_read(client, station):
-    # One complete page or nothing. Shared production ledger, no retry or fan-out.
+def station_read(client, station, deadline):
+    # One complete page or nothing. Only a transport failure can retry.
+    # A retry still counts as a single observation for this production cycle.
     reader = copy(client)
-    reader.timeout = 5
-    reader.retries = 0
-    reader.budget.check_pages(2)  # leave at least one call in the current budget
+    reader.timeout = 7
+    reader.retries = 1
+    reader.network_retry_timeout = 5
+    reader.retry_network_only = True
+    reader.request_deadline = deadline
+    reader.budget.check_pages(3)  # two attempts plus a spare call
     start = reader.clock()
     page = reader._page('getChargerInfo', 1, dict(statId=station))
     end = reader.clock()
@@ -56,13 +61,16 @@ def recheck(previous, state, batch, client):
         start = previous.get('stationCursor', 0) % len(stations)
         stations = stations[start:] + stations[:start]
         state['stationCursor'] = start
+    # Let partially confirmed stations finish, then continue at the cursor.
+    stations.sort(key=lambda s: not any(k in history for k in groups[s]))
+    deadline = time.time() + 12
     for station in stations[:4]:
         now = client.clock()
-        if not prior or not 0 <= (now-prior).total_seconds() < 385 or (now-batch.completed_at).total_seconds() > 12:
+        if not prior or not 0 <= (now-prior).total_seconds() < 375 or (now-batch.completed_at).total_seconds() > 12:
             break
         state['stationCursor'] += 1
         try:
-            info = station_read(client, station)
+            info = station_read(client, station, deadline)
             counts['stations'] += 1
             if info.started_at < batch.completed_at or info.completed_at < info.started_at:
                 continue

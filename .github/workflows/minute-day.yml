@@ -18,7 +18,7 @@ jobs:
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 31
     outputs: &outputs
       digest: ${{ steps.observe.outputs.digest }}
       unavailable: ${{ steps.ready.outputs.unavailable }}
@@ -84,7 +84,7 @@ jobs:
           key: ev-refresh-0-${{ github.run_id }}
           restore-keys: ev-data-v2-
       - id: age1
-        if: (startsWith(github.job, 'p') || github.job == 's0')
+        if: steps.age0.outputs.refresh == 'true'
         run: *freshness
       - uses: actions/cache/restore@v6.1.0
         if: steps.age1.outputs.refresh == 'true'
@@ -94,6 +94,66 @@ jobs:
             .cache/evchargingstation
             public/data
           key: ev-refresh-1-${{ github.run_id }}
+          restore-keys: ev-data-v2-
+      - id: age2
+        if: steps.age1.outputs.refresh == 'true'
+        run: *freshness
+      - uses: actions/cache/restore@v6.1.0
+        if: steps.age2.outputs.refresh == 'true'
+        with:
+          fail-on-cache-miss: true
+          path: |
+            .cache/evchargingstation
+            public/data
+          key: ev-refresh-2-${{ github.run_id }}
+          restore-keys: ev-data-v2-
+      - id: age3
+        if: steps.age2.outputs.refresh == 'true'
+        run: *freshness
+      - uses: actions/cache/restore@v6.1.0
+        if: steps.age3.outputs.refresh == 'true'
+        with:
+          fail-on-cache-miss: true
+          path: |
+            .cache/evchargingstation
+            public/data
+          key: ev-refresh-3-${{ github.run_id }}
+          restore-keys: ev-data-v2-
+      - id: age4
+        if: steps.age3.outputs.refresh == 'true'
+        run: *freshness
+      - uses: actions/cache/restore@v6.1.0
+        if: steps.age4.outputs.refresh == 'true'
+        with:
+          fail-on-cache-miss: true
+          path: |
+            .cache/evchargingstation
+            public/data
+          key: ev-refresh-4-${{ github.run_id }}
+          restore-keys: ev-data-v2-
+      - id: age5
+        if: steps.age4.outputs.refresh == 'true'
+        run: *freshness
+      - uses: actions/cache/restore@v6.1.0
+        if: steps.age5.outputs.refresh == 'true'
+        with:
+          fail-on-cache-miss: true
+          path: |
+            .cache/evchargingstation
+            public/data
+          key: ev-refresh-5-${{ github.run_id }}
+          restore-keys: ev-data-v2-
+      - id: age6
+        if: steps.age5.outputs.refresh == 'true'
+        run: *freshness
+      - uses: actions/cache/restore@v6.1.0
+        if: steps.age6.outputs.refresh == 'true'
+        with:
+          fail-on-cache-miss: true
+          path: |
+            .cache/evchargingstation
+            public/data
+          key: ev-refresh-6-${{ github.run_id }}
           restore-keys: ev-data-v2-
       - name: Refuse superseded main before starting either stage
         if: startsWith(github.job, 'p') || github.job == 's0'
@@ -136,7 +196,7 @@ jobs:
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 31
     outputs: *outputs
     steps: *observe
   p2:
@@ -150,7 +210,7 @@ jobs:
       vars.PAUSE_EV_COLLECTION != 'true' && vars.EV_COLLECTION_HANDOFF != '' &&
       (vars.EV_STATUS_OWNER == '' || vars.EV_STATUS_OWNER == 'actions')
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 31
     outputs: *outputs
     steps: *observe
   s0:

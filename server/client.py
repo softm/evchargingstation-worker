@@ -423,6 +423,7 @@ class OpenDataClient:
         self._inventory_gate: _InventoryGate | None = None
         self.request_trace = None
         self.request_deadline = None
+        self.retry_network_only = False
         self.retries = retries
         self.opener = opener
         self.clock = clock
@@ -561,7 +562,8 @@ class OpenDataClient:
             # batch is unusable, do not back off or start another attempt.
             if abort is not None and abort.is_set():
                 raise _InventoryAborted()
-            if not failure.retryable or attempt >= self.retries:
+            if (not failure.retryable or attempt >= self.retries or
+                    (self.retry_network_only and failure.code != "NETWORK_ERROR")):
                 raise failure from None
             # Local to this page, including when inventory workers run in parallel.
             timeout = self.timeout
